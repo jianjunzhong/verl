@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 506" width="1200" height="506" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr-ctrl" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4D4D4D"/>
+    </marker>
+    <marker id="arr-data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0072B2"/>
+    </marker>
+  </defs>
+
+  <!-- Pure White Academic Canvas -->
+  <rect x="0" y="0" width="1200" height="506" rx="8" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1.2"/>
+
+  <!-- Top Caption Bar -->
+  <text x="24" y="26" font-size="13" font-weight="700" letter-spacing="0.4" fill="#333333">SHARDED_PULL FOUR-LAYER ORTHOGONAL ARCHITECTURE (ZERO WEIGHT BYTES VIA RAY)</text>
+  <g font-size="10.3" fill="#666666">
+    <rect x="780" y="15" width="14" height="10" rx="2" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.6"/>
+    <text x="799" y="24">Core Data Path</text>
+    <rect x="892" y="15" width="14" height="10" rx="2" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.6"/>
+    <text x="911" y="24">Control / Quant / NPU</text>
+    <rect x="1038" y="15" width="14" height="10" rx="2" fill="#FFFFFF" stroke="#009E73" stroke-width="1.6"/>
+    <text x="1057" y="24">Verified Gate / Output</text>
+  </g>
+
+  <!-- ================= L1: TRAINER PUBLISHERS ================= -->
+  <rect x="18" y="38" width="364" height="206" rx="6" fill="#F7F7F7" stroke="#CCCCCC" stroke-width="1.1"/>
+  <text x="32" y="57" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#0072B2">L1 &#183; TRAINER PUBLISHERS (M RANKS, LAYOUT-BLIND)</text>
+  <line x1="30" y1="64" x2="370" y2="64" stroke="#CCCCCC" stroke-width="1"/>
+
+  <rect x="32" y="72" width="336" height="44" rx="4" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4"/>
+  <text x="44" y="90" font-size="11.3" font-weight="700" fill="#333333">HFShardSource (ABC) &#8212; Zero Collective</text>
+  <text x="44" y="106" font-size="10.4" fill="#666666">ShardSpecHFShardSource (FSDP2/VeOmni/Titan) &#183; Megatron</text>
+
+  <rect x="32" y="122" width="336" height="40" rx="4" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.4"/>
+  <text x="44" y="139" font-size="11.2" font-weight="700" fill="#333333">LocalShardQuantizer (#8861, optional)</text>
+  <text x="44" y="154" font-size="10.3" fill="#666666">FP8_BLOCK / MXFP8 / MXFP4 / NVFP4 &#8594; 2.0&#215;&#8211;3.6&#215; smaller</text>
+
+  <rect x="32" y="168" width="336" height="66" rx="4" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.5"/>
+  <text x="44" y="186" font-size="11.3" font-weight="700" fill="#333333">SnapshotPublisher &#183; Canonical Slabs</text>
+  <text x="44" y="203" font-size="10.3" fill="#666666">Dim-1 .t().contiguous() + d2h_stream</text>
+  <text x="44" y="220" font-size="10.3" font-weight="600" fill="#0072B2">Publish meta &#8594; return to Step k+1</text>
+  <!-- Embedded Ring-Slab Thumbnail -->
+  <g transform="translate(294,176)">
+    <rect x="0" y="0" width="62" height="22" rx="2" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.2"/>
+    <line x1="20" y1="0" x2="20" y2="22" stroke="#0072B2" stroke-width="0.9"/>
+    <line x1="42" y1="0" x2="42" y2="22" stroke="#0072B2" stroke-width="0.9"/>
+    <text x="31" y="14" font-size="8.5" font-weight="700" fill="#0072B2" text-anchor="middle">slot[0]</text>
+    <rect x="0" y="26" width="62" height="22" rx="2" fill="#F7F7F7" stroke="#666666" stroke-width="1" stroke-dasharray="3 2"/>
+    <text x="31" y="40" font-size="8.5" fill="#666666" text-anchor="middle">slot[1]</text>
+  </g>
+
+  <!-- ================= L2: CONTROL PLANE & PLANNER ================= -->
+  <rect x="418" y="38" width="364" height="206" rx="6" fill="#F7F7F7" stroke="#CCCCCC" stroke-width="1.1"/>
+  <text x="432" y="57" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#333333">CONTROL PLANE &amp; L2 GEOMETRIC M&#215;N PLANNER</text>
+  <line x1="430" y1="64" x2="770" y2="64" stroke="#CCCCCC" stroke-width="1"/>
+
+  <rect x="432" y="72" width="336" height="64" rx="4" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.4"/>
+  <text x="444" y="90" font-size="11.3" font-weight="700" fill="#333333">WeightSnapshotRegistry (Ray Actor, Rank-0)</text>
+  <text x="444" y="107" font-size="10.4" fill="#666666">Kilobytes of metadata ONLY (never weight bytes)</text>
+  <text x="444" y="123" font-size="10.4" fill="#666666">Version READY state &#183; RemoteRegion &#183; TTL leases</text>
+
+  <rect x="432" y="144" width="336" height="90" rx="4" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4"/>
+  <text x="444" y="162" font-size="11.3" font-weight="700" fill="#333333">L2 &#183; Hyper-Box Intersection &amp; MoE</text>
+  <text x="444" y="179" font-size="10.3" fill="#666666">Box_src &#8745; Box_dst &#8594; 1 range / box</text>
+  <text x="444" y="196" font-size="10.3" fill="#666666">SKIP (0 B) &#183; WHOLE &#183; tensor_metas</text>
+  <text x="444" y="213" font-size="10.3" fill="#666666">v5 stacked experts + Segment.unstack()</text>
+  <!-- Embedded 2D Hyper-Box Intersection Thumbnail -->
+  <g transform="translate(700,154)">
+    <rect x="0" y="0" width="38" height="38" fill="#FFFFFF" stroke="#666666" stroke-width="1"/>
+    <rect x="16" y="14" width="38" height="38" fill="#FFFFFF" stroke="#0072B2" stroke-width="1" stroke-dasharray="2 2"/>
+    <rect x="16" y="14" width="22" height="24" fill="#0072B2" opacity="0.22"/>
+    <rect x="16" y="14" width="22" height="24" fill="none" stroke="#0072B2" stroke-width="1.4"/>
+    <text x="27" y="66" font-size="8.2" font-family="monospace" fill="#666666" text-anchor="middle">B_s&#8745;B_d</text>
+  </g>
+
+  <!-- ================= L3: ROLLOUT WORKERS ================= -->
+  <rect x="818" y="38" width="364" height="206" rx="6" fill="#F7F7F7" stroke="#CCCCCC" stroke-width="1.1"/>
+  <text x="832" y="57" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#0072B2">L3 &#183; ROLLOUT WORKERS (N RANKS, ENGINE-AGNOSTIC)</text>
+  <line x1="830" y1="64" x2="1170" y2="64" stroke="#CCCCCC" stroke-width="1"/>
+
+  <rect x="832" y="72" width="336" height="52" rx="4" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.5"/>
+  <text x="844" y="90" font-size="11.3" font-weight="700" fill="#333333">PullReceiver (receiver.py, zero vllm)</text>
+  <text x="844" y="108" font-size="10.3" fill="#666666">rH2H prefetch &#8594; lease check &#8594; H2D + .t()</text>
+  <g transform="translate(1100,80)">
+    <rect x="0" y="2" width="24" height="14" rx="2" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.2"/>
+    <text x="12" y="12" font-size="7.5" fill="#333333" text-anchor="middle">Host</text>
+    <line x1="25" y1="9" x2="33" y2="9" stroke="#4D4D4D" stroke-width="1.1"/>
+    <rect x="34" y="2" width="24" height="14" rx="2" fill="#0072B2"/>
+    <text x="46" y="12" font-size="7.5" fill="#FFFFFF" text-anchor="middle">GPU</text>
+    <text x="29" y="29" font-size="7.8" fill="#666666" text-anchor="middle">H2D view</text>
+  </g>
+
+  <rect x="832" y="130" width="336" height="54" rx="4" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1.2"/>
+  <text x="844" y="148" font-size="11.2" font-weight="700" fill="#333333">BoxSource Discovery (once per epoch)</text>
+  <text x="844" y="164" font-size="10.3" fill="#666666">CUDA/ROCm vLLM &#8805;0.34: PlanLoadsSource</text>
+  <text x="844" y="178" font-size="10.3" fill="#666666">NPU (&lt;0.34) &amp; SGLang: rollout/rank_local_bake.py</text>
+
+  <rect x="832" y="190" width="336" height="44" rx="4" fill="#FFFFFF" stroke="#009E73" stroke-width="1.4"/>
+  <text x="844" y="208" font-size="11" font-weight="700" fill="#009E73">Lockstep Gate: use_vllm_reload_lifecycle() (#8780)</text>
+  <text x="844" y="224" font-size="10.2" fill="#666666">Declarative wire_formats + #8395 _weights_dirty + lease</text>
+
+  <!-- ================= CONTROL ARROWS ================= -->
+  <line x1="382" y1="104" x2="414" y2="104" stroke="#4D4D4D" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-ctrl)"/>
+  <text x="398" y="96" font-size="9.5" font-weight="600" fill="#666666" text-anchor="middle">meta</text>
+  <line x1="786" y1="104" x2="814" y2="104" stroke="#4D4D4D" stroke-width="1.6" stroke-dasharray="4 3" marker-start="url(#arr-ctrl)" marker-end="url(#arr-ctrl)"/>
+  <text x="800" y="96" font-size="9.5" font-weight="600" fill="#666666" text-anchor="middle">lease</text>
+
+  <!-- ================= DATA PLANE CORRIDOR ================= -->
+  <line x1="200" y1="244" x2="200" y2="298" stroke="#0072B2" stroke-width="2.2" marker-end="url(#arr-data)"/>
+  <line x1="1000" y1="298" x2="1000" y2="248" stroke="#0072B2" stroke-width="2.2" marker-end="url(#arr-data)"/>
+  <line x1="210" y1="272" x2="990" y2="272" stroke="#0072B2" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <rect x="295" y="256" width="610" height="30" rx="15" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4"/>
+  <text x="600" y="275" font-size="11.2" font-weight="700" fill="#0072B2" text-anchor="middle">
+    DATA PLANE &#183; Rollout-Issued Batched One-Sided RDMA READ (Zero Weight Bytes via Ray)
+  </text>
+  <text x="188" y="276" font-size="10.2" font-family="monospace" font-weight="600" fill="#0072B2" text-anchor="end">register(slab)</text>
+  <text x="1012" y="276" font-size="10.2" font-family="monospace" font-weight="600" fill="#0072B2" text-anchor="start">read_ranges()</text>
+
+  <!-- ================= L0: PLATFORM P2P ================= -->
+  <rect x="18" y="302" width="1164" height="188" rx="6" fill="#F7F7F7" stroke="#0072B2" stroke-width="1.5"/>
+  <text x="34" y="322" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#0072B2">L0 &#183; PLATFORMBASE FIRST-CLASS P2P RDMA CAPABILITY (VERL/PLUGIN/PLATFORM/P2P &#8212; ONLY HARDWARE-SPECIFIC LAYER)</text>
+  <line x1="32" y1="330" x2="1168" y2="330" stroke="#CCCCCC" stroke-width="1"/>
+
+  <rect x="34" y="340" width="272" height="136" rx="4" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4"/>
+  <text x="48" y="360" font-size="11.5" font-weight="700" fill="#333333">P2PEngine Intersection Contract</text>
+  <text x="48" y="380" font-size="10.6" fill="#666666">&#8226; register / unregister (slab-level)</text>
+  <text x="48" y="398" font-size="10.6" fill="#666666">&#8226; remote_region / connect_info</text>
+  <text x="48" y="416" font-size="10.6" fill="#666666">&#8226; add_peer / invalidate_peer</text>
+  <text x="48" y="434" font-size="10.6" fill="#666666">&#8226; async read_ranges (512 MiB cap)</text>
+  <text x="48" y="456" font-size="10.4" font-weight="600" fill="#0072B2">alloc_pinned_host() per chip gen</text>
+
+  <rect x="320" y="340" width="272" height="136" rx="4" fill="#FFFFFF" stroke="#009E73" stroke-width="1.4"/>
+  <text x="334" y="360" font-size="11.5" font-weight="700" fill="#009E73">CUDA / ROCm &#183; NixlEngine [PR1]</text>
+  <text x="334" y="380" font-size="10.6" fill="#666666">&#8226; Empty-GID RoCE VF sysfs filter</text>
+  <text x="334" y="398" font-size="10.6" fill="#666666">&#8226; 1 NIC per local_rank binding</text>
+  <text x="334" y="416" font-size="10.6" fill="#666666">&#8226; #8395 CUDA ctx warm-up</text>
+  <text x="334" y="434" font-size="10.6" fill="#666666">&#8226; Timeout peer drop &amp; handle free</text>
+  <text x="334" y="456" font-size="10.4" font-weight="700" fill="#009E73">&#8226; Zero cupy dependency (8&#215;H20 verified)</text>
+
+  <rect x="606" y="340" width="272" height="136" rx="4" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.4"/>
+  <text x="620" y="360" font-size="11.5" font-weight="700" fill="#333333">Ascend NPU &#183; HixlEngine [PR1]</text>
+  <text x="620" y="380" font-size="10.6" fill="#666666">&#8226; Asymmetric role=target port &gt; 0</text>
+  <text x="620" y="398" font-size="10.6" fill="#666666">&#8226; A2/A3 aclrtMallocHost vs 950 malloc</text>
+  <text x="620" y="416" font-size="10.6" fill="#666666">&#8226; Lazy connect after slab register</text>
+  <text x="620" y="434" font-size="10.6" fill="#666666">&#8226; WAITING / COMPLETED status poll</text>
+  <text x="620" y="456" font-size="10.4" font-weight="600" fill="#333333">&#8226; Disconnect + orphan-handle drain</text>
+
+  <rect x="892" y="340" width="274" height="136" rx="4" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1.2"/>
+  <text x="906" y="360" font-size="11.5" font-weight="700" fill="#333333">Registry &amp; Ecosystem Extensions</text>
+  <text x="906" y="380" font-size="10.6" fill="#666666">&#8226; LoopbackEngine (CPU CI socket)</text>
+  <text x="906" y="398" font-size="10.6" fill="#666666">&#8226; P2PBackendRegistry (4-tier resolve)</text>
+  <text x="906" y="416" font-size="10.6" fill="#666666">&#8226; verl-hardware-plugin vendor hook:</text>
+  <text x="906" y="434" font-size="10.4" fill="#666666">  AMD MoRI &#183; MLU CNIXL &#183; AWS EFA</text>
+  <text x="906" y="456" font-size="10.4" fill="#666666">&#8226; Opt-in cross-vendor Mooncake TE</text>
+</svg>
