@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 456" width="1160" height="456" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <defs>
+    <pattern id="stall-hatch" width="8" height="8" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#D55E00" stroke-width="2" opacity="0.28"/>
+    </pattern>
+    <pattern id="pause-hatch" width="8" height="8" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#666666" stroke-width="2" opacity="0.24"/>
+    </pattern>
+    <marker id="arr-main" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0072B2"/>
+    </marker>
+  </defs>
+
+  <!-- Pure White Academic Canvas -->
+  <rect x="0" y="0" width="1160" height="456" rx="8" fill="#FFFFFF" stroke="#CCCCCC" stroke-width="1.2"/>
+
+  <!-- Header & Legend -->
+  <text x="24" y="27" font-size="13" font-weight="700" letter-spacing="0.4" fill="#333333">PROFILER TIMELINE COMPARISON &#8212; WEIGHT SYNCHRONIZATION CRITICAL PATH (WALL-CLOCK TIME &#8594;)</text>
+  <g font-size="10.5" fill="#333333">
+    <rect x="734" y="16" width="12" height="12" rx="2" fill="#0072B2"/>
+    <text x="751" y="26">Trainer Compute</text>
+    <rect x="852" y="16" width="12" height="12" rx="2" fill="#009E73"/>
+    <text x="869" y="26">Rollout Generate</text>
+    <rect x="974" y="16" width="12" height="12" rx="2" fill="#E69F00"/>
+    <text x="991" y="26">Async D2H / RDMA</text>
+    <rect x="1102" y="16" width="12" height="12" rx="2" fill="#FFFFFF" stroke="#D55E00" stroke-width="1.2"/>
+    <rect x="1102" y="16" width="12" height="12" rx="2" fill="url(#stall-hatch)"/>
+    <text x="1119" y="26">Stall</text>
+  </g>
+
+  <!-- Time Ruler -->
+  <line x1="208" y1="46" x2="1132" y2="46" stroke="#CCCCCC" stroke-width="1.1"/>
+  <g font-family="'SF Mono', Menlo, Consolas, monospace" font-size="10" fill="#666666">
+    <line x1="208" y1="42" x2="208" y2="50" stroke="#666666"/><text x="202" y="40">t0</text>
+    <line x1="439" y1="42" x2="439" y2="50" stroke="#666666"/><text x="415" y="40">step k end</text>
+    <line x1="670" y1="42" x2="670" y2="50" stroke="#CCCCCC"/>
+    <line x1="901" y1="42" x2="901" y2="50" stroke="#CCCCCC"/>
+    <line x1="1132" y1="42" x2="1132" y2="50" stroke="#666666"/><text x="1118" y="40">t_end</text>
+  </g>
+
+  <!-- ================= SECTION 1: BASELINE (BEFORE) ================= -->
+  <rect x="18" y="58" width="1124" height="172" rx="6" fill="#F7F7F7" stroke="#CCCCCC" stroke-width="1.1"/>
+  <text x="32" y="77" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#D55E00">BASELINE &#183; COLLECTIVE PUSH / SYNCHRONOUS SYNC (SUPPORT_PUBLISH_WEIGHTS = FALSE)</text>
+  <text x="1128" y="77" font-size="10.5" fill="#666666" text-anchor="end">Coupled M+N barrier &#183; Bounded by slowest replica &#183; 1 dead peer hangs group</text>
+  <line x1="30" y1="85" x2="1130" y2="85" stroke="#CCCCCC" stroke-width="1"/>
+
+  <g font-size="11.2" font-weight="600" fill="#333333">
+    <text x="32" y="112">Trainer Compute</text>
+    <text x="32" y="143">Trainer Comm</text>
+    <text x="32" y="175">Rollout Generate</text>
+    <text x="32" y="206">Rollout Sync</text>
+  </g>
+  <line x1="200" y1="85" x2="200" y2="224" stroke="#CCCCCC" stroke-width="1"/>
+
+  <!-- Before Track 1 -->
+  <rect x="208" y="96" width="231" height="24" rx="3" fill="#0072B2"/>
+  <text x="323" y="112" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Step k Fwd / Bwd / Optim</text>
+  <rect x="441" y="96" width="428" height="24" rx="3" fill="#FFFFFF" stroke="#D55E00" stroke-width="1.3"/>
+  <rect x="441" y="96" width="428" height="24" rx="3" fill="url(#stall-hatch)"/>
+  <text x="655" y="112" font-size="10.8" font-weight="700" fill="#D55E00" text-anchor="middle">IDLE &#8212; BLOCKED ON COLLECTIVE &amp; SLOWEST REPLICA</text>
+  <rect x="871" y="96" width="261" height="24" rx="3" fill="#0072B2"/>
+  <text x="1001" y="112" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Step k+1 Fwd / Bwd / Optim</text>
+
+  <!-- Before Track 2 -->
+  <rect x="208" y="128" width="231" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <rect x="441" y="128" width="70" height="22" rx="3" fill="#FFFFFF" stroke="#D55E00" stroke-width="1.2"/>
+  <text x="476" y="143" font-size="9.8" font-weight="600" fill="#D55E00" text-anchor="middle">Wait Abort</text>
+  <rect x="513" y="128" width="276" height="22" rx="3" fill="#D55E00"/>
+  <text x="651" y="143" font-size="10.3" font-weight="600" fill="#FFFFFF" text-anchor="middle">All-Gather + Collective Push / Broadcast</text>
+  <rect x="791" y="128" width="78" height="22" rx="3" fill="#FFFFFF" stroke="#D55E00" stroke-width="1.2"/>
+  <text x="830" y="143" font-size="9.8" font-weight="600" fill="#D55E00" text-anchor="middle">Finalize RPC</text>
+  <rect x="871" y="128" width="261" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+
+  <!-- Before Track 3 -->
+  <rect x="208" y="159" width="231" height="24" rx="3" fill="#009E73"/>
+  <text x="323" y="175" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Generate (weights v = k&#8722;1)</text>
+  <rect x="441" y="159" width="428" height="24" rx="3" fill="#FFFFFF" stroke="#666666" stroke-width="1.1"/>
+  <rect x="441" y="159" width="428" height="24" rx="3" fill="url(#pause-hatch)"/>
+  <text x="655" y="175" font-size="10.8" font-weight="600" fill="#333333" text-anchor="middle">ALL REPLICAS PAUSED (Wide Generation Bubble)</text>
+  <rect x="871" y="159" width="261" height="24" rx="3" fill="#009E73"/>
+  <text x="1001" y="175" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Generate (weights v = k)</text>
+
+  <!-- Before Track 4 -->
+  <rect x="208" y="191" width="231" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <rect x="441" y="191" width="70" height="22" rx="3" fill="#FFFFFF" stroke="#4D4D4D" stroke-width="1.1"/>
+  <text x="476" y="206" font-size="9.8" font-weight="600" fill="#333333" text-anchor="middle">Abort+Free</text>
+  <rect x="513" y="191" width="276" height="22" rx="3" fill="#4D4D4D"/>
+  <text x="651" y="206" font-size="10.3" font-weight="600" fill="#FFFFFF" text-anchor="middle">Collective Recv + Assemble + load_weights</text>
+  <rect x="791" y="191" width="78" height="22" rx="3" fill="#FFFFFF" stroke="#4D4D4D" stroke-width="1.1"/>
+  <text x="830" y="206" font-size="9.8" font-weight="600" fill="#333333" text-anchor="middle">Finalize+Wake</text>
+  <rect x="871" y="191" width="261" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+
+  <!-- ================= SECTION 2: PROPOSED (AFTER) ================= -->
+  <rect x="18" y="242" width="1124" height="198" rx="6" fill="#F7F7F7" stroke="#0072B2" stroke-width="1.5"/>
+  <text x="32" y="261" font-size="11.2" font-weight="700" letter-spacing="0.6" fill="#0072B2">PROPOSED &#183; SHARDED_PULL (CANONICAL D2H SNAPSHOT + BACKGROUND ONE-SIDED RDMA PREFETCH)</text>
+  <text x="1128" y="261" font-size="10.5" font-weight="600" fill="#0072B2" text-anchor="end">Zero trainer&#8596;rollout coupling &#183; 1.000&#215; canonical slab &#183; Zero finalize RPC</text>
+  <line x1="30" y1="269" x2="1130" y2="269" stroke="#CCCCCC" stroke-width="1"/>
+
+  <g font-size="11.2" font-weight="600" fill="#333333">
+    <text x="32" y="297">Trainer Compute</text>
+    <text x="32" y="328">Trainer d2h_stream</text>
+    <text x="32" y="362">Rollout Generate</text>
+    <text x="32" y="393">Rollout RDMA + H2D</text>
+  </g>
+  <line x1="200" y1="269" x2="200" y2="412" stroke="#CCCCCC" stroke-width="1"/>
+
+  <!-- After Track 1 -->
+  <rect x="208" y="281" width="231" height="24" rx="3" fill="#0072B2"/>
+  <text x="323" y="297" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Step k Fwd / Bwd / Optim</text>
+  <rect x="441" y="281" width="66" height="24" rx="3" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.5"/>
+  <text x="474" y="297" font-size="9.8" font-weight="700" fill="#333333" text-anchor="middle">Sync D2H</text>
+  <rect x="509" y="281" width="332" height="24" rx="3" fill="#0072B2"/>
+  <text x="675" y="297" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Step k+1 Compute Immediately (Overlaps RDMA Pull)</text>
+  <rect x="843" y="281" width="66" height="24" rx="3" fill="#FFFFFF" stroke="#E69F00" stroke-width="1.5"/>
+  <text x="876" y="297" font-size="9.8" font-weight="700" fill="#333333" text-anchor="middle">Sync D2H</text>
+  <rect x="911" y="281" width="221" height="24" rx="3" fill="#0072B2"/>
+  <text x="1021" y="297" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Step k+2 Compute</text>
+
+  <!-- After Track 2 -->
+  <rect x="208" y="313" width="231" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <rect x="441" y="313" width="66" height="22" rx="3" fill="#E69F00"/>
+  <text x="474" y="328" font-size="9.8" font-weight="700" fill="#333333" text-anchor="middle">Pack s[0]</text>
+  <rect x="509" y="313" width="332" height="22" rx="3" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.1" stroke-dasharray="4 3"/>
+  <text x="675" y="328" font-size="10" font-weight="600" fill="#0072B2" text-anchor="middle">Host Slab slot[0] Immutable &#8212; Served by RNIC (0 GPU SM / 0 HBM)</text>
+  <rect x="843" y="313" width="66" height="22" rx="3" fill="#E69F00"/>
+  <text x="876" y="328" font-size="9.8" font-weight="700" fill="#333333" text-anchor="middle">Pack s[1]</text>
+  <rect x="911" y="313" width="221" height="22" rx="3" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.1" stroke-dasharray="4 3"/>
+  <text x="1021" y="328" font-size="10" font-weight="600" fill="#0072B2" text-anchor="middle">Host Slab slot[1] Served by RNIC</text>
+
+  <!-- After Track 3 -->
+  <rect x="208" y="346" width="498" height="24" rx="3" fill="#009E73"/>
+  <text x="457" y="362" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Continuous Generation (v = k&#8722;1) &#8212; Uninterrupted During RDMA Prefetch</text>
+  <rect x="708" y="346" width="56" height="24" rx="3" fill="#FFFFFF" stroke="#0072B2" stroke-width="1.4"/>
+  <text x="736" y="362" font-size="9.8" font-weight="700" fill="#0072B2" text-anchor="middle">Pause</text>
+  <rect x="766" y="346" width="366" height="24" rx="3" fill="#009E73"/>
+  <text x="949" y="362" font-size="10.8" font-weight="600" fill="#FFFFFF" text-anchor="middle">Resume Generation Immediately (v = k)</text>
+
+  <!-- After Track 4 -->
+  <rect x="208" y="378" width="299" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <rect x="509" y="378" width="197" height="22" rx="3" fill="#E69F00"/>
+  <text x="607" y="393" font-size="10" font-weight="700" fill="#333333" text-anchor="middle">1-Sided RDMA READ (rH2H Mirror)</text>
+  <rect x="708" y="378" width="56" height="22" rx="3" fill="#0072B2"/>
+  <text x="736" y="393" font-size="9.5" font-weight="600" fill="#FFFFFF" text-anchor="middle">H2D+Load</text>
+  <rect x="766" y="378" width="366" height="22" rx="3" fill="#FFFFFF" stroke="#CCCCCC"/>
+
+  <!-- Causal Arrow & Measured Footer -->
+  <path d="M 507 324 C 517 324, 513 371, 519 378" fill="none" stroke="#0072B2" stroke-width="1.6" marker-end="url(#arr-main)"/>
+  <text x="208" y="427" font-size="10.5" fill="#666666">
+    <tspan font-weight="700" fill="#0072B2">Measured on 8&#215;H20:</tspan> 35B (M=4) canonical D2H pack = <tspan font-weight="700" fill="#333333">398.4 ms (42.0 GiB/s)</tspan> &#183; Prefetch hit read = <tspan font-weight="700" fill="#333333">0.018 ms</tspan> &#183; GPU untranspose = <tspan font-weight="700" fill="#333333">1.34 ms</tspan>
+  </text>
+</svg>
