@@ -47,6 +47,9 @@ import torch
 
 from verl.workers.engine.hf_shard import Box, HFShardMeta
 
+from . import moe
+from .moe import SKIP, WHOLE
+
 __all__ = [
     "Box",
     "ReadPlan",
@@ -133,8 +136,20 @@ def coalesce(ranges: Sequence[tuple[int, int, int]]) -> list[tuple[int, int, int
 
 
 def is_column_major(name: str, shape: Sequence[int], patterns: Sequence[str] = COLUMN_MAJOR_NAMES) -> bool:
-    """Whether this tensor is stored transposed in a canonical slab."""
+    """Whether this tensor is stored with its last two dims swapped in a canonical slab.
+
+    A 2-D tensor rollout cuts on dim 1, or a stacked ``down_proj [E, H, I]``, which rollout TP cuts
+    on its last dim in every expert.
+    """
+    if len(shape) == 3:
+        kind = moe.stacked_kind(name)
+        return kind is not None and kind[1] == "down_proj"
     return len(shape) == 2 and any(re.search(pattern, name) for pattern in patterns)
+
+
+def _swap(dims: Sequence[int]) -> tuple[int, ...]:
+    dims = tuple(dims)
+    return dims[:-2] + (dims[-1], dims[-2])
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +157,7 @@ class Segment:
     """A dense box of one tensor, lying contiguously somewhere.
 
     ``shape`` and ``offset`` are always in the tensor's own (row-major) coordinates; ``transposed``
-    says the bytes are stored as ``shape[::-1]``, which only ever happens for a 2-D tensor.
+    says the bytes are stored with the last two dims swapped.
     """
 
     name: str
@@ -160,7 +175,7 @@ class Segment:
 
     @property
     def stored_shape(self) -> tuple[int, ...]:
-        return self.shape[::-1] if self.transposed else self.shape
+        return _swap(self.shape) if self.transposed else self.shape
 
     def view(self, buffer: torch.Tensor) -> torch.Tensor:
         """These bytes as they lie in `buffer`, a flat uint8 slab: the stored orientation."""
@@ -170,7 +185,30 @@ class Segment:
     def tensor(self, buffer: torch.Tensor) -> torch.Tensor:
         """This box in the tensor's own orientation; a strided view when it was transposed."""
         view = self.view(buffer)
-        return view.t() if self.transposed else view
+        return view.transpose(-1, -2) if self.transposed else view
+
+    def unstack(self) -> list[Segment]:
+        """One segment per row of a stacked expert tensor, under the per-expert names a loader
+        knows (see :mod:`.moe`); ``[self]`` for any other tensor.
+
+        Row ``r`` lies whole at ``start + r * row_bytes`` in either orientation: dim 0 is outermost
+        whether or not the last two dims were swapped, so no byte moves.
+        """
+        if not moe.is_stacked(self.name, self.global_shape):
+            return [self]
+        row_bytes = math.prod(self.shape[1:]) * self.dtype.itemsize
+        return [
+            Segment(
+                name=name,
+                global_shape=self.global_shape[1:],
+                dtype=self.dtype,
+                offset=offset,
+                shape=shape,
+                start=self.start + row * row_bytes,
+                transposed=self.transposed,
+            )
+            for row, (name, (offset, shape)) in enumerate(moe.unstack(self.name, self.offset, self.shape))
+        ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,22 +235,18 @@ def _place(meta: HFShardMeta, start: int, transposed: bool) -> Segment:
     )
 
 
-SKIP: Optional[Box] = None
-"""Box value meaning a rank does not own a parameter and should pull 0 bytes of it."""
-
-WHOLE = object()
-"""Sentinel distinguishing an absent box (pull whole) from :data:`SKIP`."""
-
-
 def _want(segment: Segment, boxes: Optional[Mapping[str, Optional[Box]]]) -> Optional[Box]:
     """The part of `segment` a reader wants, or None when it asked to skip it.
 
     Its box clipped to the segment; the whole segment when it asked for no box of that tensor (a
     name the receiver takes whole and slices itself); nothing when it maps the name to :data:`SKIP`.
+    A stacked expert tensor is asked for through its per-expert names (see :mod:`.moe`).
     """
     if boxes is None:
         return segment.offset, segment.shape
     want = boxes.get(segment.name, WHOLE)
+    if want is WHOLE:
+        want = moe.stacked_box(segment.name, segment.global_shape, boxes)
     if want is WHOLE:
         return segment.offset, segment.shape
     if want is SKIP:
@@ -272,7 +306,7 @@ def _stored(segment: Segment, want: Box) -> tuple[tuple[int, ...], tuple[int, ..
     inner = tuple(w - s for w, s in zip(want[0], segment.offset, strict=True))
     if not segment.transposed:
         return segment.shape, inner, tuple(want[1])
-    return segment.shape[::-1], inner[::-1], tuple(want[1])[::-1]
+    return _swap(segment.shape), _swap(inner), _swap(want[1])
 
 
 def build_read_plan(

@@ -41,6 +41,8 @@ from verl.utils.device import get_torch_device, get_visible_devices_keyword
 from verl.workers.engine.hf_shard import Box
 from verl.workers.rollout import rank_local_bake
 
+from . import moe
+from .moe import SKIP
 from .puller import PulledSnapshot, SnapshotPuller, TornReadError
 from .registry import LeaseError
 
@@ -102,6 +104,7 @@ class RankLocalBakeSource(BoxSource):
         self.model = model
         self.plan = rank_local_bake.bake(model, shapes)
         self.boxes = dict(self.plan.boxes)
+        self.boxes.update(dict.fromkeys(self.plan.skip, SKIP))
 
     def targets(self) -> dict[str, torch.Tensor]:
         return rank_local_bake.targets(self.model, self.plan)
@@ -186,11 +189,11 @@ class PullReceiver:
         if self.source is not None:
             return
         if hasattr(self.puller, "tensor_metas"):
-            metas = await self.puller.tensor_metas(manifest)
+            metas = moe.expand_metas(await self.puller.tensor_metas(manifest))
             shapes = {name: shape for name, (shape, _) in metas.items()}
             dtypes = {name: dtype for name, (_, dtype) in metas.items()}
         else:
-            shapes = await self.puller.tensor_shapes(manifest)
+            shapes = moe.expand_shapes(await self.puller.tensor_shapes(manifest))
             dtypes = {}
         self.source = self._build_box_source(shapes, dtypes)
         self.puller.set_boxes(self.source.boxes or None)
@@ -276,7 +279,7 @@ class PullReceiver:
         source = self.source or BoxSource()
         source.begin()
         transposed, boxed, whole = [], set(), set()
-        for segment in pulled.segments:
+        for segment in pulled.unstacked_segments():
             target = targets.get(segment.name)
             if target is None:
                 whole.add(segment.name)

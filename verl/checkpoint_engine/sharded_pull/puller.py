@@ -60,6 +60,11 @@ class PulledSnapshot:
     buffer: torch.Tensor
     segments: list[Segment]
 
+    def unstacked_segments(self) -> Iterator[Segment]:
+        """The pulled segments under the names a loader knows: a stacked expert tensor one per expert."""
+        for segment in self.segments:
+            yield from segment.unstack()
+
     def assemble(
         self, boxes: Optional[Mapping[str, Box]] = None, only: Optional[Container[str]] = None
     ) -> Iterator[tuple[str, torch.Tensor]]:
@@ -67,12 +72,13 @@ class PulledSnapshot:
 
         A name this rank wanted a box of comes back as that box, which a receiver writes straight
         into its parameter. A name it did not arrives in segments from several publishers and is
-        stitched here, one tensor at a time, for the stock loaders. `only` restricts this to some
+        stitched here, one tensor at a time, for the stock loaders. Stacked experts come back one
+        expert at a time, under the per-expert names loaders know. `only` restricts this to some
         names: stitching a tensor (and untransposing it, on the CPU) is not free, so a receiver
         that wrote the rest in place must not pay for it.
         """
         by_name: dict[str, list[Segment]] = {}
-        for segment in self.segments:
+        for segment in self.unstacked_segments():
             if only is None or segment.name in only:
                 by_name.setdefault(segment.name, []).append(segment)
         for name, segments in by_name.items():

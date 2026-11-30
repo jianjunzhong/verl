@@ -38,6 +38,7 @@ import torch
 from verl.plugin.platform import get_platform
 from verl.workers.engine.hf_shard import HFShardMeta
 
+from . import moe
 from .layout import SlabLayout, build_slab_layout
 from .registry import ShardManifest
 
@@ -199,7 +200,7 @@ class SnapshotPublisher:
                 if segment.transposed:
                     # Transpose on the device, then copy contiguously: a strided D2H of the
                     # same bytes is much slower, while this costs 0.7% of the pack.
-                    tensor = tensor.t().contiguous()
+                    tensor = tensor.transpose(-1, -2).contiguous()
                 segment.view(slot.buffer).copy_(tensor, non_blocking=True)
         if next(expected, None) is not None:
             raise ValueError(f"Publisher {self.rank}: the source yielded fewer shards than the first publish")
@@ -217,6 +218,7 @@ class SnapshotPublisher:
         stages through host memory once; every later one streams straight into the slab.
         """
         start = time.perf_counter()
+        local_shards = _stack_experts(local_shards)
         if self.layout is None:
             local_shards = [(name, tensor.detach().to("cpu"), meta) for name, tensor, meta in local_shards]
             await self.setup(
@@ -249,3 +251,19 @@ class SnapshotPublisher:
                 self.engine.unregister(slot.memory)
             self.engine.close()
         self.slots, self.engine, self.layout = [], None, None
+
+
+def _stack_experts(local_shards: Iterable[tuple[str, torch.Tensor, HFShardMeta]]):
+    """Describe stacked ``gate_up_proj [E, 2I, H]`` as ``[2E, I, H]``; see :mod:`.moe`."""
+    for name, tensor, meta in local_shards:
+        split = moe.split_gate_up(meta)
+        if split is not None:
+            yield name, tensor.reshape(split.local_shape), split
+            continue
+        kind = moe.stacked_kind(meta.name)
+        if kind is not None and kind[1] == "gate_up_proj" and len(meta.global_shape) == 3:
+            raise ValueError(
+                f"{meta.name}: a stacked gate_up_proj box must hold whole experts (offset {meta.offset}, "
+                f"shape {meta.local_shape} of {meta.global_shape}), or readers cannot tell gate from up"
+            )
+        yield name, tensor, meta
