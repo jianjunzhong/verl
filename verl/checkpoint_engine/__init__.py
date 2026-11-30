@@ -112,3 +112,11 @@ try:
 except ImportError as e:
     CheckpointEngineRegistry.record_import_error("sharded_nixl_checkpoint_engine", e)
     ShardedNixlCheckpointEngine = None
+
+try:
+    from .sharded_pull import ShardedPullCheckpointEngine
+
+    __all__ += ["ShardedPullCheckpointEngine"]
+except ImportError as e:
+    CheckpointEngineRegistry.record_import_error("sharded_pull", e)
+    ShardedPullCheckpointEngine = None

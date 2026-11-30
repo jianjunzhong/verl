@@ -314,7 +314,7 @@ def build_export_index(bridge, megatron_model, slot_cache: dict | None = None) -
             )
         )
 
-    _exchange_slot_tables(index, slot_cache)
+    _exchange_slot_tables(index, {} if slot_cache is None else slot_cache)
     # a row with an empty union has no owner on ANY rank: the bridge skipped
     # it everywhere (no mapping / missing HF key), so it is outside the
     # bridge's own export scope -- exactly what PP=1 does by skipping
@@ -422,7 +422,9 @@ def _shard_runs(rec: McoreParamExport, lval: torch.Tensor, slot_cache: dict) -> 
     return counts, runs
 
 
-def mcore_hf_delta_entry(rec: McoreParamExport, _place, lidx: torch.Tensor, lval: torch.Tensor, slot_cache: dict):
+def mcore_hf_delta_entry(
+    rec: McoreParamExport, _place, lidx: torch.Tensor, lval: torch.Tensor, slot_cache: dict | None = None
+):
     """Probe one mcore param's shard-local delta into its final HF-coordinate
     entry ``(slots, dtype_str, counts, hf_idx, hf_val)``.
 
@@ -432,11 +434,15 @@ def mcore_hf_delta_entry(rec: McoreParamExport, _place, lidx: torch.Tensor, lval
     TP>1 code paths -- and extracts each output slot's surviving positions.
     The slot list is cached after the first call (the converter's output names
     are deterministic, so every rank's cache agrees and the batched gather
-    stays aligned).
+    stays aligned). ``slot_cache`` only matters while :func:`build_export_index`
+    runs: the records it returns carry their slot tables, so callers holding
+    those may omit it.
 
     ``lidx=None`` means "the full shard, HF positions not needed" (the caller
     planned its writes already): values are replayed from cached source runs,
     ``hf_idx`` is None and no probe runs."""
+    if slot_cache is None:
+        slot_cache = {}
     dtype_str = str(lval.dtype).replace("torch.", "")
     assert lval.numel() == 0 or lval.is_floating_point(), (
         f"{rec.megatron_name}: NaN sentinels require a floating-point param, got {lval.dtype}"

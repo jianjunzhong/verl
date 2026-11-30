@@ -26,6 +26,7 @@ When working with Megatron:
 - After inference, all the parameters that doesn't belong to this pp rank is freed.
 """
 
+import asyncio
 import logging
 import os
 import time
@@ -51,6 +52,8 @@ class ServerAdapter(BaseRollout):
     vLLM server adapter used in native async mode, serve as a client to request vLLM server
     to resume/release/update weights and kv_cache.
     """
+
+    wire_formats = ("named_tensors", "pull_descriptor")
 
     def __init__(
         self,
@@ -243,9 +246,11 @@ class ServerAdapter(BaseRollout):
         wire_format: str = "named_tensors",
         **kwargs,
     ):
-        """Update rollout weights via colocated CUDA IPC or shared memory."""
+        """Update rollout weights via colocated CUDA IPC/shared memory or ``pull_descriptor``."""
+        if wire_format == "pull_descriptor":
+            return await self._update_pulled_weights(weights, global_steps=global_steps)
         assert wire_format == "named_tensors", (
-            f"vLLM ServerAdapter supports wire_format='named_tensors'; got {wire_format!r}"
+            f"vLLM ServerAdapter supports wire_format in {self.wire_formats}; got {wire_format!r}"
         )
         start_time = time.time()
 
@@ -274,6 +279,37 @@ class ServerAdapter(BaseRollout):
 
         if self.replica_rank == 0 and self.rollout_rank == 0:
             logger.info(f"update_weights done, time cost: {time.time() - start_time:.2f}s")
+
+    async def prefetch_weights(self, descriptor: dict, wire_format: str) -> bool:
+        """Have every vLLM worker start reading `descriptor`'s version into its host mirror."""
+        if wire_format != "pull_descriptor":
+            return False
+        started = await self._execute_method("prefetch_weights_from_pull", kwargs={"update_info": descriptor})
+        if not started or not all(started):
+            return False
+        # The read runs on a thread in each worker, so generation goes on; each poll is an RPC the
+        # engine serves between steps, across every worker. Waiting here is what keeps the read
+        # out of the pause, so back off: a read takes from a second to tens of seconds.
+        deadline, interval = time.monotonic() + descriptor["wait_timeout"], 0.05
+        while time.monotonic() < deadline:
+            done = await self._execute_method("poll_prefetch_from_pull")
+            if all(d is not None for d in done):
+                return all(done)
+            await asyncio.sleep(interval)
+            interval = min(interval * 2, 0.5)
+        return False
+
+    async def _update_pulled_weights(self, weights, *, global_steps: int | None) -> None:
+        """Hand the pull descriptor to every vLLM worker; each reads its own boxes itself."""
+        start_time, results = time.time(), None
+        async for _name, descriptor in weights:
+            results = await self._execute_method("update_weights_from_pull", kwargs={"update_info": descriptor})
+        if self._has_server:
+            await self.server_handle.clear_kv_cache.remote()
+            if global_steps is not None:
+                await self.server_handle.set_global_steps.remote(global_steps)
+        if self.replica_rank == 0 and self.rollout_rank == 0:
+            logger.info(f"update_weights (pull_descriptor) done in {time.time() - start_time:.2f}s: {results}")
 
     def _get_server_name_prefix(self) -> str:
         """Return the Ray actor name prefix matching the rollout type (e.g. 'vllm_')."""

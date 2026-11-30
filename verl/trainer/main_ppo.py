@@ -173,6 +173,7 @@ class TaskRunnerV1:
         finally:
             try:
                 if self.trainer is not None:
+                    self.trainer.close_checkpoint_managers()
                     self.trainer.close_dataloaders()
             finally:
                 try:

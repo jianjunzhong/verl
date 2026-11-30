@@ -642,20 +642,23 @@ class VeOmniEngine(FSDPEngine):
         if self._is_offload_optimizer:
             offload_veomni_optimizer(self.optimizer)
 
-    def get_per_tensor_param_shard(self, **kwargs):
+    def get_per_tensor_param_shard(self, meta_only: bool = False, **kwargs):
         """Yield each rank's *local* shard ``(name, local_shard, ShardSpec)`` -- the
         DTensor export plus veomni's EP declarations. The mechanics live in
         :func:`verl.workers.engine.veomni.utils.veomni_shard_export`; this wrapper
         owns the offload dance (CPUOffloadPolicy manages placement itself -- see
         #5995 -- and the delta path returns early in update_weights, so the
         offload-back happens here, after the exporter is exhausted).
+
+        When ``meta_only=True``, skips GPU loading/offloading and yields
+        ``(name, None, ShardSpec)`` for lightweight ``plan()`` sender discovery.
         """
         from .utils import veomni_shard_export
 
-        manual_offload = not getattr(self, "_uses_fsdp2_cpu_offload_policy", False)
+        manual_offload = not meta_only and not getattr(self, "_uses_fsdp2_cpu_offload_policy", False)
         if manual_offload:
             load_veomni_model_to_gpu(self.module)
-        gen, meta = veomni_shard_export(self.module)
+        gen, meta = veomni_shard_export(self.module, meta_only=meta_only)
 
         def _with_offload_back():
             yield from gen
@@ -663,6 +666,32 @@ class VeOmniEngine(FSDPEngine):
                 offload_veomni_model_to_cpu(self.module)
 
         return _with_offload_back(), meta
+
+    def get_hf_shard_source(self):
+        """The cached :class:`~verl.workers.engine.hf_shard.ShardSpecHFShardSource` of
+        this engine, consuming :meth:`get_per_tensor_param_shard` (preserving manual EP offsets,
+        ``to_hf_chunk``, ``skip_frozen_ple``, and manual offload), quantized for the rollout if
+        :meth:`set_rollout_weight_quantizer` was called first."""
+        source = getattr(self, "_hf_shard_source", None)
+        if source is None:
+            if fsdp_version(self.module) == 1:
+                raise NotImplementedError("HF shard export does not support FSDP1")
+            if getattr(self, "_is_lora", False) or hasattr(
+                getattr(self.module, "_fsdp_wrapped_module", self.module), "peft_config"
+            ):
+                raise NotImplementedError("HF shard export does not support LoRA yet")
+            converter = get_checkpoint_tensor_converter(self.module)
+            if converter is not None and hasattr(converter, "export_weights"):
+                raise NotImplementedError(
+                    f"HF shard export does not support VeOmni checkpoint tensor converter "
+                    f"{type(converter).__name__} yet"
+                )
+            from ..hf_shard import ShardSpecHFShardSource
+
+            source = ShardSpecHFShardSource(self, quantizer=getattr(self, "_rollout_weight_quantizer", None))
+            source.plan()
+            self._hf_shard_source = source
+        return source
 
     def _hf_delta_entry(self, name, spec, place, lidx, lval):
         """veomni's per-param entry builder: EP/converter specs (fused expert

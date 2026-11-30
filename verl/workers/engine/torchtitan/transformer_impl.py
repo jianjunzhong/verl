@@ -627,8 +627,10 @@ class TorchTitanEngine(BaseEngine):
             )
         # TP, EP and HSDP replicate all stay blocks, so derive_dtensor_placement handles them.
 
-    def get_per_tensor_param_shard(self, **kwargs):
-        """Yield this rank's *local* shard ``(hf_name, local_flat_bf16, ShardSpec)`` instead of the full tensor."""
+    def get_per_tensor_param_shard(self, meta_only: bool = False, **kwargs):
+        """Yield this rank's *local* shard ``(hf_name, local_flat_bf16, ShardSpec)`` instead of the full tensor.
+
+        When ``meta_only=True``, yields ``(name, None, ShardSpec)`` without staging tensors to GPU."""
         self._assert_shard_export_supported()
         raw = {}
         for module in self.module:
@@ -641,11 +643,13 @@ class TorchTitanEngine(BaseEngine):
             if slots is not None:
                 stacks[name] = slots
         params = self._to_hf_named_params({k: v for k, v in raw.items() if k not in stacks})
-        device = get_device_id()  # local shards live on CPU under an offload policy
+        device = None if meta_only else get_device_id()  # local shards live on CPU under an offload policy
 
         from ..spec import ShardSpec
 
         def _shard(param):
+            if meta_only:
+                return None
             p = param.to(device, non_blocking=True)
             # The wire speaks bf16, but mixed precision keeps fp32 masters: cast before the diff sees them.
             if p.is_floating_point():
@@ -663,6 +667,20 @@ class TorchTitanEngine(BaseEngine):
                 yield name, _shard(raw[name]), spec
 
         return _gen(), None
+
+    def get_hf_shard_source(self):
+        """The cached :class:`~verl.workers.engine.hf_shard.ShardSpecHFShardSource` of
+        this engine, consuming :meth:`get_per_tensor_param_shard` (FSDP2 / TP ``_StridedShard``
+        / EP / CP / MoE ``hf_slots``)."""
+        source = getattr(self, "_hf_shard_source", None)
+        if source is None:
+            self._assert_shard_export_supported()
+            from ..hf_shard import ShardSpecHFShardSource
+
+            source = ShardSpecHFShardSource(self)
+            source.plan()
+            self._hf_shard_source = source
+        return source
 
     def get_per_tensor_param(self, **kwargs):
         for module in self.module:

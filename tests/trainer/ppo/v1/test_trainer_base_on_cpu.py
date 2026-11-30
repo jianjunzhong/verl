@@ -279,3 +279,60 @@ def test_update_actor_passes_score_centering_flag(score_centering):
     trainer._update_actor(batch, {})
 
     assert batch.extra_info["score_centering"] is score_centering
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_fit_closes_checkpoint_managers_on_normal_exit_and_error(fail):
+    trainer = _StubTrainer.__new__(_StubTrainer)
+    closed = []
+
+    class _GoodManager:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            closed.append(self.name)
+
+    class _BadManager:
+        def close(self):
+            closed.append("bad")
+            raise RuntimeError("close boom")
+
+    trainer._checkpoint_managers = lambda: [_BadManager(), _GoodManager("good")]
+    trainer.close_dataloaders = lambda: closed.append("dataloaders")
+
+    if fail:
+        trainer._fit = lambda _alm: (_ for _ in ()).throw(RuntimeError("train boom"))
+        with pytest.raises(RuntimeError, match="train boom"):
+            trainer.fit(None)
+    else:
+        trainer._fit = lambda _alm: None
+        trainer.fit(None)
+
+    assert closed == ["bad", "good", "dataloaders"]
+
+
+def test_init_closes_checkpoint_managers_on_failure():
+    trainer = _StubTrainer.__new__(_StubTrainer)
+    closed = []
+    trainer._setup = lambda: None
+    trainer.on_init_end = lambda: (_ for _ in ()).throw(RuntimeError("init boom"))
+    trainer._checkpoint_managers = lambda: [SimpleNamespace(close=lambda: closed.append("ckpt"))]
+    trainer.close_dataloaders = lambda: closed.append("dataloaders")
+
+    with pytest.raises(RuntimeError, match="init boom"):
+        trainer.init()
+
+    assert closed == ["ckpt", "dataloaders"]
+
+
+def test_separate_async_lists_both_checkpoint_managers():
+    from verl.trainer.ppo.v1.trainer_separate_async import PPOTrainerSeparateAsync
+
+    trainer = PPOTrainerSeparateAsync.__new__(PPOTrainerSeparateAsync)
+    hybrid = object()
+    standalone = object()
+    trainer.checkpoint_manager = hybrid
+    trainer.standalone_checkpoint_manager = standalone
+
+    assert trainer._checkpoint_managers() == [hybrid, standalone]

@@ -13,10 +13,12 @@
 # limitations under the License.
 import asyncio
 import concurrent.futures
+import logging
+import os
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, AsyncGenerator, Generator
+from typing import Any, AsyncGenerator, Generator, Optional
 
 import ray
 import torch
@@ -30,6 +32,11 @@ from verl.utils.ray_utils import auto_await
 from verl.workers.config import CheckpointEngineConfig, HFModelConfig, RolloutConfig
 from verl.workers.rollout import BaseRollout, RolloutReplica, get_rollout_class
 from verl.workers.rollout.utils import ensure_async_iterator
+
+logger = logging.getLogger(__name__)
+logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
+
+CLOSE_TIMEOUT_S = 15.0
 
 
 @dataclass
@@ -136,9 +143,11 @@ class CheckpointEngine(ABC):
     support_publish_weights = False
 
     # How receive_weights yields weights to the server adapter:
-    #   "named_tensors" -- (name, tensor) pairs, bucketed into full-tensor loads.
-    #   "delta_flush"   -- (named_tensors, is_last) flushes; the seed may be dense,
-    #                       while steady updates carry sparse patches.
+    #   "named_tensors"   -- (name, tensor) pairs, bucketed into full-tensor loads.
+    #   "delta_flush"     -- (named_tensors, is_last) flushes; the seed may be dense,
+    #                         while steady updates carry sparse patches.
+    #   "pull_descriptor" -- one (name, descriptor) item; the inference workers read their
+    #                         own weights with it, so no weight byte passes through here.
     wire_format = "named_tensors"
 
     # True: ``send_weights`` takes the training engine instead of a ``(name, tensor)`` iterator,
@@ -149,8 +158,18 @@ class CheckpointEngine(ABC):
     # ``RolloutLayout`` to ``set_rollout_layout`` once, before its first receive.
     needs_rollout_layout: bool = False
 
+    # True: setup survives a step, so finalize() is not called per step and close() releases
+    # instead. The engine's own buffers, registrations and links then outlive an update, which
+    # a registration-based transport needs rather than merely prefers: HIXL forbids registering
+    # memory after connect, and re-registering is the expensive operation on both HIXL and NIXL.
+    persistent_process_group: bool = False
+
     def set_rollout_layout(self, layout) -> None:  # noqa: B027
         """Receive this worker's :class:`~verl.workers.rollout.base.RolloutLayout` (or ``None``)."""
+
+    def pull_descriptor(self, global_steps: int | None = None) -> Optional[dict]:
+        """What a receiver that reads for itself needs to stage `global_steps`; None if it cannot."""
+        return None
 
     @abstractmethod
     def prepare(self) -> dict[str, Any]:
@@ -214,6 +233,11 @@ class CheckpointEngine(ABC):
         2. [Optional] Destroy process group.
         """
         raise NotImplementedError
+
+    def close(self):  # noqa: B027
+        """Release everything that outlives a step. A ``persistent_process_group`` engine keeps
+        its buffers and registrations across updates and frees them here instead of in
+        ``finalize``."""
 
     @abstractmethod
     async def send_weights(
@@ -343,16 +367,6 @@ class CheckpointEngineWorker(Worker):
 
         self.server_adapter: BaseRollout = server_adapter
         backend = self.rollout_config.checkpoint_engine.backend
-        if backend == "delta_sharded" and self.rollout_config.name != "sglang":
-            hint = (
-                "use checkpoint_engine.backend='vllm_sparse_nccl' for vLLM"
-                if self.rollout_config.name == "vllm"
-                else "use sglang"
-            )
-            raise NotImplementedError(
-                f"checkpoint_engine.backend={backend!r} has no delta weight consumer for "
-                f"rollout.name={self.rollout_config.name!r}; {hint}"
-            )
         bucket_size = self.rollout_config.checkpoint_engine.update_weights_bucket_megabytes << 20
         engine_kwargs = self.rollout_config.checkpoint_engine.engine_kwargs.get(backend, {})
         # If custom_backend_module is set, import it so plugins can register
@@ -372,6 +386,18 @@ class CheckpointEngineWorker(Worker):
                 device_mesh=None,
                 **self.extra_rollout_kwargs,
             )
+        wire_format = self.checkpoint_engine.wire_format
+        supported = tuple(getattr(self.server_adapter, "wire_formats", ("named_tensors",)))
+        if wire_format not in supported:
+            hint = (
+                "; use checkpoint_engine.backend='vllm_sparse_nccl' for vLLM"
+                if backend == "delta_sharded" and self.rollout_config.name == "vllm"
+                else ""
+            )
+            raise NotImplementedError(
+                f"checkpoint_engine.backend={backend!r} uses wire_format={wire_format!r}, "
+                f"which rollout {self.rollout_config.name!r} does not support (supported: {supported}){hint}"
+            )
         # sglang and trt-llm need device_mesh for internal communication
         initialize_global_process_group_ray(timeout_second=None, backend="cpu:gloo")
 
@@ -384,6 +410,14 @@ class CheckpointEngineWorker(Worker):
             layout = await self.server_adapter.get_weight_ownership()
             self.checkpoint_engine.set_rollout_layout(layout)
             self._rollout_layout_sent = True
+
+    @register(dispatch_mode=Dispatch.ONE_TO_ALL, blocking=False)
+    async def prefetch_weights(self, global_steps: int = None) -> bool:
+        """Stage a version while this replica keeps generating."""
+        descriptor = self.checkpoint_engine.pull_descriptor(global_steps)
+        if descriptor is None:
+            return False
+        return await self.server_adapter.prefetch_weights(descriptor, wire_format=self.checkpoint_engine.wire_format)
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL, blocking=False)
     async def update_weights(self, global_steps: int = None):
@@ -493,6 +527,7 @@ class CheckpointEngineManager:
         self._applied_global_steps = None
 
         self._update_ticket = None
+        self._closed = False
         self._background_loop = asyncio.new_event_loop()
         self._background_loop_ready = threading.Event()
         self._background_loop_thread = threading.Thread(
@@ -511,7 +546,11 @@ class CheckpointEngineManager:
         self._background_loop.run_forever()
 
     def close(self):
-        """Stop and close the background event loop."""
+        """Release the engines' persistent buffers, then stop the background event loop."""
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        self._close_engines()
         loop = getattr(self, "_background_loop", None)
         thread = getattr(self, "_background_loop_thread", None)
         if loop is None or thread is None:
@@ -519,9 +558,38 @@ class CheckpointEngineManager:
 
         if thread.is_alive():
             loop.call_soon_threadsafe(loop.stop)
-            thread.join()
-        if not loop.is_closed():
+            thread.join(timeout=CLOSE_TIMEOUT_S)
+        if not thread.is_alive() and not loop.is_closed():
             loop.close()
+
+    def _close_engines(self):
+        """Ask a persistent engine to drop its slabs and registrations. Best effort: this runs
+        on teardown, where a worker may already be gone."""
+        if not getattr(self, "backend_cls", None) or not self.backend_cls.persistent_process_group:
+            return
+        workers = [worker for replica in getattr(self, "replicas", []) for worker in replica.workers]
+        try:
+            refs = list(self.actor_wg.execute_checkpoint_engine(["close"] * self.actor_wg.world_size))
+            if workers:
+                rollout = RayWorkerGroup(
+                    worker_handles=workers, ray_cls_with_init=RayClassWithInitArgs(cls=_worker_cls)
+                )
+                refs.extend(rollout.execute_checkpoint_engine(["close"] * rollout.world_size))
+            if refs:
+                # ray.wait instead of ray.get: a dead worker's RayActorError must not cut short
+                # waiting for surviving workers (e.g. trainer rank 0) to finish teardown.
+                ready, pending = ray.wait(refs, num_returns=len(refs), timeout=CLOSE_TIMEOUT_S)
+                for ref in ready:
+                    try:
+                        ray.get(ref)
+                    except Exception as e:
+                        logger.warning(f"Closing a checkpoint engine failed: {e}")
+                if pending:
+                    logger.warning(
+                        f"Closing checkpoint engines timed out after {CLOSE_TIMEOUT_S}s ({len(pending)} pending)"
+                    )
+        except Exception as e:
+            logger.warning(f"Closing the checkpoint engines failed: {e}")
 
     def build_process_group(self, rollout: RayWorkerGroup):
         """Build process group for actor worker group and rollout replicas."""
@@ -766,6 +834,21 @@ class CheckpointEngineManager:
             rollout_committed=rollout_committed,
         )
 
+    async def _prefetch_version(self, rollout: RayWorkerGroup, global_steps: int | None) -> bool:
+        """Stage the version on every replica while they are still generating.
+
+        Only a snapshot backend can do this, and only because the version is immutable and
+        leased: a reader that prefetches during generation re-checks its lease before it
+        installs, or it could install a half-overwritten version. What is left in the pause is
+        the local H2D plus ``process_weights_after_loading``.
+        """
+        try:
+            staged = await asyncio.gather(*rollout.prefetch_weights(global_steps=global_steps))
+        except Exception as e:
+            logger.warning(f"Prefetch of version {global_steps} failed, reading it during the pause instead: {e}")
+            return False
+        return any(staged)
+
     async def _commit_update(
         self,
         rollout: RayWorkerGroup,
@@ -774,6 +857,7 @@ class CheckpointEngineManager:
     ):
         """Install a published weight version on rollout workers."""
         if self.backend_cls.support_publish_weights:
+            await self._prefetch_version(rollout, global_steps)
             await self.abort_replicas()
             await self.release_kv_cache_replicas()
 
@@ -783,10 +867,16 @@ class CheckpointEngineManager:
         self._weights_dirty = False
         self._applied_global_steps = global_steps
 
-        await asyncio.gather(
-            *self.actor_wg.execute_checkpoint_engine(["finalize"] * self.actor_wg.world_size),
-            *rollout.execute_checkpoint_engine(["finalize"] * rollout.world_size),
-        )
+        if not self.backend_cls.persistent_process_group:
+            # A persistent engine has nothing to finalize per step, and the RPC is not free: it
+            # sits between the install and the resume, so rollout stays paused for it. On
+            # separate_async with sharded_pull it added 93 ms to a 167 ms pause. The trainer half is
+            # the slow one -- it queues behind whatever the actor is already running, which
+            # update_weights has just let start. Slabs are released in close() instead.
+            await asyncio.gather(
+                *self.actor_wg.execute_checkpoint_engine(["finalize"] * self.actor_wg.world_size),
+                *rollout.execute_checkpoint_engine(["finalize"] * rollout.world_size),
+            )
 
         await self.resume_kv_cache_replicas()
         await self.resume_generation_replicas()

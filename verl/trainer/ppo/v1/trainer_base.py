@@ -242,6 +242,7 @@ class PPOTrainer(ABC):
             initialized = True
         finally:
             if not initialized:
+                self.close_checkpoint_managers()
                 self.close_dataloaders()
 
     def _setup(self):
@@ -440,7 +441,19 @@ class PPOTrainer(ABC):
         try:
             self._fit(agent_loop_manager)
         finally:
+            self.close_checkpoint_managers()
             self.close_dataloaders()
+
+    def _checkpoint_managers(self) -> list:
+        manager = getattr(self, "checkpoint_manager", None)
+        return [manager] if manager is not None else []
+
+    def close_checkpoint_managers(self) -> None:
+        for manager in self._checkpoint_managers():
+            try:
+                manager.close()
+            except Exception as e:
+                logger.warning(f"Closing {type(manager).__name__} failed: {e}")
 
     def _fit(self, agent_loop_manager: AgentLoopManager):
         """Run the training loop; fit owns custom reader cleanup."""

@@ -133,6 +133,8 @@ class ServerAdapter(BaseRollout):
     - standalone/colocated mode: just a dummy placeholder to occupy the GPU to prevent ray scheduling new GPU actor.
     """
 
+    wire_formats = ("named_tensors", "delta_flush")
+
     def __init__(
         self,
         config: RolloutConfig,

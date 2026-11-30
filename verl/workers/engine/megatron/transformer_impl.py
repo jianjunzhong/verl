@@ -1150,6 +1150,25 @@ class MegatronEngine(BaseEngine):
         gen, _ = self.get_per_tensor_param_shard()
         return hf_shard_export(gen, self._hf_delta_entry, with_indices), None
 
+    def get_hf_shard_source(self):
+        """The cached :class:`~.hf_shard_source.MegatronHFShardSource` of this engine: local HF
+        shards with their boxes, quantized for the rollout if :meth:`set_rollout_weight_quantizer`
+        was called first. Planned on creation, so ``sender_index`` is set before the first
+        ``iter_shards``. Collective over WORLD then."""
+        source = getattr(self, "_hf_shard_source", None)
+        if source is None or self.is_param_offload_enabled:
+            # the source reads the live parameters; the caller offloads them again after the send
+            load_megatron_model_to_gpu(self.module, load_grad=False)
+        if source is None:
+            from .hf_shard_source import MegatronHFShardSource
+
+            self._mcore_export_index()
+            source = MegatronHFShardSource(self, quantizer=self._rollout_weight_quantizer)
+            # callers decide whether this rank sends from sender_index, which only plan() sets
+            source.plan()
+            self._hf_shard_source = source
+        return source
+
     def get_per_tensor_param_delta_shard(self, **kwargs):
         """Yield the delta engine's steady payloads -- FINAL HF-coordinate entries
         per mcore parameter (see the FSDP engine's method of the same name for the

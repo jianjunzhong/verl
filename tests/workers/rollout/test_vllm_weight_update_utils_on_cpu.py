@@ -722,16 +722,7 @@ def test_engram_safetensors_requires_local_index_json(tmp_path):
 @pytest.mark.parametrize("rank_local", [False, True])
 def test_rank_local_weights_use_vllm_reload_lifecycle(monkeypatch, rank_local):
     """A refit loads baked TP slices and full tensors inside vLLM's reload lifecycle."""
-    module_name = "verl.workers.rollout.vllm_rollout.rank_local_bake"
-    spec = importlib.util.spec_from_file_location(
-        module_name, _REPO_ROOT / "verl/workers/rollout/vllm_rollout/rank_local_bake.py"
-    )
-    bake = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, module_name, bake)
-    spec.loader.exec_module(bake)
-    package = types.ModuleType("verl.workers.rollout.vllm_rollout")
-    package.rank_local_bake = bake
-    monkeypatch.setitem(sys.modules, package.__name__, package)
+    from verl.workers.rollout import rank_local_bake as bake
 
     events = []
     _install_fake_reload(monkeypatch, events)
@@ -847,3 +838,145 @@ def test_get_weight_ownership_rejects_eplb():
                 sys.modules.pop(k, None)
             else:
                 sys.modules[k] = prev
+
+
+def test_weight_reload_context_matches_8780_policy(monkeypatch):
+    """PR #8780 policy: non-NPU uses vLLM 0.34 start_reload/finish_reload; NPU uses
+    process_weights_after_loading by default (including < 0.34 and online quant) and
+    auto-switches to start_reload/finish_reload when VLLM_RELOAD_MODE=direct is set.
+    """
+    events = []
+    # 1. Reload module WITHOUT start_reload/finish_reload (matching vLLM < 0.34).
+    fake_reload_old = types.ModuleType("vllm.model_executor.model_loader.reload")
+    fake_utils = types.ModuleType("vllm.model_executor.model_loader.utils")
+    fake_utils.process_weights_after_loading = lambda model, cfg, device: events.append("process_weights_after_loading")
+    for name, mod in [
+        ("vllm", types.ModuleType("vllm")),
+        ("vllm.model_executor", types.ModuleType("vllm.model_executor")),
+        ("vllm.model_executor.model_loader", types.ModuleType("vllm.model_executor.model_loader")),
+        ("vllm.model_executor.model_loader.reload", fake_reload_old),
+        ("vllm.model_executor.model_loader.utils", fake_utils),
+    ]:
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.delenv("VLLM_RELOAD_MODE", raising=False)
+
+    model = _ToyModel()
+    worker = object.__new__(vLLMColocateWorkerExtension)
+    worker.device = torch.device("cpu")
+    worker.model_runner = _FakeModelRunner(model)
+    worker.model_runner.vllm_config.model_config = "cfg"
+
+    # Non-NPU requires vLLM >= 0.34 (start_reload/finish_reload); missing symbols raise ImportError.
+    monkeypatch.setattr(_vllm_rollout_utils, "is_npu_available", False)
+    monkeypatch.setattr(_vllm_rollout_utils, "is_quantized_model", lambda cfg: False)
+    with pytest.raises(ImportError):
+        with worker._weight_reload_context():
+            pass
+
+    # NPU default keeps process_weights_after_loading for both BF16 and online quantization on < 0.34.
+    monkeypatch.setattr(_vllm_rollout_utils, "is_npu_available", True)
+    for quantized in (False, True):
+        events.clear()
+        monkeypatch.setattr(_vllm_rollout_utils, "is_quantized_model", lambda cfg, q=quantized: q)
+        with worker._weight_reload_context():
+            events.append("load")
+        assert events == ["load", "process_weights_after_loading"]
+
+    # 2. Reload module WITH vLLM 0.34 start_reload/finish_reload.
+    fake_reload_034 = types.ModuleType("vllm.model_executor.model_loader.reload")
+    fake_reload_034.start_reload = lambda m: events.append("start_reload")
+    fake_reload_034.finish_reload = lambda m, cfg, dev: events.append("finish_reload")
+    monkeypatch.setitem(sys.modules, "vllm.model_executor.model_loader.reload", fake_reload_034)
+    monkeypatch.setattr(_vllm_rollout_utils, "is_quantized_model", lambda cfg: True)
+    monkeypatch.setattr(_vllm_rollout_utils, "reset_uncalibrated_kv_cache_scales", lambda m: events.append("reset_kv"))
+    monkeypatch.setattr(_vllm_rollout_utils, "refresh_rocm_attention_weight_caches", lambda m: events.append("rocm"))
+
+    # Non-NPU uses native 0.34 reload lifecycle.
+    events.clear()
+    monkeypatch.setattr(_vllm_rollout_utils, "is_npu_available", False)
+    with worker._weight_reload_context():
+        events.append("load")
+    assert events == ["start_reload", "load", "finish_reload", "reset_kv", "rocm"]
+
+    # NPU without VLLM_RELOAD_MODE=direct still uses process_weights_after_loading even on 0.34.
+    events.clear()
+    monkeypatch.setattr(_vllm_rollout_utils, "is_npu_available", True)
+    with worker._weight_reload_context():
+        events.append("load")
+    assert events == ["load", "process_weights_after_loading"]
+
+    # NPU with VLLM_RELOAD_MODE=direct auto-switches to start_reload/finish_reload.
+    events.clear()
+    monkeypatch.setenv("VLLM_RELOAD_MODE", "direct")
+    with worker._weight_reload_context():
+        events.append("load")
+    assert events == ["start_reload", "load", "finish_reload", "reset_kv", "rocm"]
+
+    # ROCm expert-map repair helper runs once when hip is set and is a no-op on CUDA.
+    rocm_calls = []
+    monkeypatch.setattr(_vllm_rollout_utils, "restore_moe_expert_maps", lambda m: rocm_calls.append(m))
+    monkeypatch.setattr(torch.version, "hip", "6.3.0")
+    worker._restore_rocm_moe_expert_maps()
+    assert rocm_calls == [model]
+    rocm_calls.clear()
+    monkeypatch.setattr(torch.version, "hip", None)
+    worker._restore_rocm_moe_expert_maps()
+    assert rocm_calls == []
+
+
+def test_shared_rank_local_bake_single_pass():
+    """Unified rank_local_bake supports Mapping manifests, skip detection, boxes/slices, targets, and apply."""
+    from verl.workers.rollout import rank_local_bake as shared_bake
+
+    class _FakeTPModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Parameter(torch.zeros(2, 4, dtype=torch.bfloat16))
+            self.norm = torch.nn.Parameter(torch.zeros(4, dtype=torch.bfloat16))
+            self.calls = 0
+
+        def load_weights(self, weights):
+            self.calls += 1
+            for name, tensor in weights:
+                if name == "layer.proj.weight":
+                    self.w.data.copy_(tensor.narrow(0, 2, 2))
+                elif name == "layer.norm.weight":
+                    self.norm.data.copy_(tensor)
+                elif name == "layer.other_expert.weight":
+                    # consumed without copying -> skipped
+                    continue
+                elif name == "layer.bad.weight":
+                    _ = tensor + 1  # triggers _Unsupported
+
+    model = _FakeTPModel()
+    manifest = {
+        "layer.proj.weight": [4, 4],
+        "layer.bad.weight": [4, 4],
+        "layer.norm.weight": [4],
+        "layer.other_expert.weight": [4, 4],
+    }
+    plan = shared_bake.bake(model, manifest)
+    # Single-pass streaming resumes after the one failing name -> 2 calls, not 4.
+    assert model.calls == 2
+    assert plan.boxes == {"layer.proj.weight": ((2, 0), (2, 4))}
+    assert plan.slices == {"layer.proj.weight": {"full_shape": [4, 4], "box": [[2, 2], [0, 4]]}}
+    assert "layer.other_expert.weight" in plan.skip
+    assert "layer.bad.weight" in plan.errors
+
+    # targets() and apply() both write directly into model.w
+    t_map = shared_bake.targets(model, plan)
+    assert set(t_map) == {"layer.proj.weight"}
+    t_map["layer.proj.weight"].copy_(torch.full((2, 4), 7.0, dtype=torch.bfloat16))
+    assert torch.all(model.w == 7.0)
+
+    rest = shared_bake.apply(
+        model,
+        plan,
+        [
+            ("layer.proj.weight", torch.full((2, 4), 3.0, dtype=torch.bfloat16)),
+            ("layer.norm.weight", torch.full((4,), 5.0, dtype=torch.bfloat16)),
+        ],
+    )
+    assert torch.all(model.w == 3.0)
+    assert [n for n, _ in rest] == ["layer.norm.weight"]
+

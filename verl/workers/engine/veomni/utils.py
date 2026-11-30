@@ -305,7 +305,7 @@ def hf_entry_converter(name, spec, place, lidx, lval):
     return spec.hf_slots, str(lval.dtype).replace("torch.", ""), counts, entry_idx, entry_val
 
 
-def veomni_shard_export(module):
+def veomni_shard_export(module, meta_only: bool = False):
     """Build the per-rank shard export ``(gen, None)`` for
     :meth:`VeOmniEngine.get_per_tensor_param_shard`.
 
@@ -321,6 +321,10 @@ def veomni_shard_export(module):
     names) plus its ``hf_slots`` output enumeration. ``ep_size=1`` is the same
     geometry with the manual split degenerate; Replicate dims on the block mesh
     (newer veomni HSDPs the expert block) dedupe via ``spec.contributes``.
+
+    When ``meta_only=True``, yields ``(name, None, spec)`` without casting,
+    calling ``to_local()``, or probing ``enumerate_hf_slots()`` (used by
+    ``ShardSpecHFShardSource.plan()`` for zero-H2D sender discovery).
     """
     import torch.distributed as dist
     from veomni.distributed import parallel_state
@@ -381,12 +385,15 @@ def veomni_shard_export(module):
             # the per-expert HF renaming, like the seed path does) even with
             # ep_size=1 -- that is just the degenerate ep_rank=0 geometry.
             is_expert = _is_ep_param(name, param)
-            if param.is_floating_point() and param.dtype != torch.bfloat16:
+            if not meta_only and param.is_floating_point() and param.dtype != torch.bfloat16:
                 # mixed-precision keeps fp32 master weights; the wire (and the
                 # rollout side) speak bf16, so cast before diffing.
                 param = param.to(torch.bfloat16)
             if not is_expert:
                 spec = ShardSpec.from_param(param)
+                if meta_only:
+                    yield name, None, spec
+                    continue
                 local = param.to_local() if isinstance(param, DTensor) else param
                 yield name, local.reshape(-1), spec
                 continue
@@ -397,7 +404,7 @@ def veomni_shard_export(module):
                 lshape, goff = compute_local_shape_and_global_offset(
                     param.shape, param.device_mesh, list(param.placements)
                 )
-                local = param.to_local()
+                local = None if meta_only else param.to_local()
                 # Replicate mesh dims (newer veomni HSDPs the expert block:
                 # (ep_replicate, ep_fsdp) mesh) yield identical blocks on every
                 # replica -- offsets are already 0 there, so the block math is
@@ -409,7 +416,7 @@ def veomni_shard_export(module):
                     contributes = all(int(coord[d]) == 0 for d in rep_dims)
             else:
                 lshape, goff = tuple(param.shape), (0,) * param.ndim
-                local = param
+                local = None if meta_only else param
             ep_size = ps.ep_size if ps.ep_enabled else 1
             ep_rank = ps.ep_rank if ps.ep_enabled else 0
             n_local = int(param.shape[0])
@@ -426,6 +433,15 @@ def veomni_shard_export(module):
                 f"expert blocks must cover the trainer world: ep={ep_size} x "
                 f"block mesh={mesh_world} != world={dist.get_world_size()}"
             )
+            if meta_only:
+                spec = ShardSpec(
+                    full_shape=full_shape,
+                    place=block,
+                    gather_group=dist.group.WORLD,
+                    contributes=contributes,
+                )
+                yield name, None, spec
+                continue
             spec = ShardSpec(
                 full_shape=full_shape,
                 place=block,

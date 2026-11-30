@@ -239,6 +239,13 @@ class PPOTrainerSeparateAsync(PPOTrainer):
             managers.append(standalone)
         return managers
 
+    def _checkpoint_managers(self) -> list:
+        managers = super()._checkpoint_managers()
+        standalone = getattr(self, "standalone_checkpoint_manager", None)
+        if standalone is not None:
+            managers.append(standalone)
+        return managers
+
     def on_init_end(self):
         # update weights after loading checkpoint
         self.standalone_checkpoint_manager.update_weights(self.global_steps)

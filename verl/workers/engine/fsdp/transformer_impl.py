@@ -870,18 +870,21 @@ class FSDPEngine(BaseEngine):
         if self._is_offload_optimizer:
             offload_fsdp_optimizer(self.optimizer)
 
-    def get_per_tensor_param_shard(self, **kwargs):
+    def get_per_tensor_param_shard(self, meta_only: bool = False, **kwargs):
         """Like :meth:`get_per_tensor_param`, but yields each rank's *local* FSDP shard
         ``(name, local_flat_shard_bf16, ShardSpec)`` instead of all-gathering the full
         tensor. Pure DTensor export, no side effects -- delta bookkeeping lives in
-        :meth:`get_per_tensor_param_delta_shard`. Non-LoRA base path only."""
+        :meth:`get_per_tensor_param_delta_shard`. Non-LoRA base path only.
+
+        When ``meta_only=True``, yields ``(name, None, ShardSpec)`` without staging tensors
+        to GPU or casting dtypes (used for lightweight ``plan()`` sender discovery)."""
         if self._is_lora:
             raise NotImplementedError("FSDP shard export does not support LoRA")
 
         # FSDP1's (SHARDED_)STATE_DICT export runs through the unshard machinery and
         # asserts flat params are GPU-resident; FSDP2 state_dict() only collects
         # DTensor refs and the generator below stages each shard lazily.
-        _needs_staging = fsdp_version(self.module) == 1
+        _needs_staging = not meta_only and fsdp_version(self.module) == 1
         if _needs_staging and not self._uses_fsdp2_cpu_offload_policy:
             load_fsdp_model_to_gpu(self.module)
         params = self.module.state_dict()
@@ -889,13 +892,16 @@ class FSDPEngine(BaseEngine):
         if _needs_staging and self._is_offload_param:
             offload_fsdp_model_to_cpu(self.module)
 
-        device = get_device_id()
+        device = None if meta_only else get_device_id()
 
         from ..spec import ShardSpec
 
         def _gen():
             for name, param in params.items():
                 spec = ShardSpec.from_param(param)
+                if meta_only:
+                    yield name, None, spec
+                    continue
                 p = param.to(device, non_blocking=True)
                 if p.is_floating_point():
                     p = p.to(torch.bfloat16, non_blocking=True)
@@ -903,6 +909,23 @@ class FSDPEngine(BaseEngine):
                 yield name, local.reshape(-1), spec
 
         return _gen(), None
+
+    def get_hf_shard_source(self):
+        """The cached :class:`~verl.workers.engine.hf_shard.ShardSpecHFShardSource` of
+        this engine: local HF shards with their boxes, quantized for the rollout if
+        :meth:`set_rollout_weight_quantizer` was called first."""
+        source = getattr(self, "_hf_shard_source", None)
+        if source is None:
+            if fsdp_version(self.module) != 2:
+                raise NotImplementedError("HF shard export needs FSDP2 (actor.strategy=fsdp2)")
+            if self._is_lora or hasattr(getattr(self.module, "_fsdp_wrapped_module", self.module), "peft_config"):
+                raise NotImplementedError("HF shard export does not support LoRA yet")
+            from ..hf_shard import ShardSpecHFShardSource
+
+            source = ShardSpecHFShardSource(self, quantizer=getattr(self, "_rollout_weight_quantizer", None))
+            source.plan()
+            self._hf_shard_source = source
+        return source
 
     def _hf_delta_entry(self, name, spec, place, lidx, lval):
         """Per-param HF delta entry builder: this engine handles DTensor identity
