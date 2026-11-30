@@ -52,6 +52,8 @@ class ServerAdapter(BaseRollout):
     to resume/release/update weights and kv_cache.
     """
 
+    wire_formats = ("named_tensors",)
+
     def __init__(
         self,
         config: RolloutConfig,

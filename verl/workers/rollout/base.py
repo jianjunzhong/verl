@@ -110,9 +110,10 @@ class BaseRollout(ABC):
             weights: A generator yielding ``(name, tensor)`` pairs for
                 ``named_tensors``, or ``(named_tensors, is_last)`` flushes for
                 ``delta_flush``.
-            wire_format: ``named_tensors`` for full tensors (the default), or
-                ``delta_flush`` for delta-engine flushes. Adapters must branch on
-                this value instead of treating a delta flush as named weights.
+            wire_format: ``named_tensors`` for full tensors (the default),
+                ``delta_flush`` for delta-engine flushes, or ``pull_descriptor`` for one pull
+                descriptor the inference workers read their own weights with. Adapters
+                must branch on this value instead of treating it as named weights.
         """
         pass
 
@@ -124,6 +125,17 @@ class BaseRollout(ABC):
     async def get_weight_ownership(self) -> Optional[RolloutLayout]:
         """This worker's :class:`RolloutLayout`; ``None`` means it loads every parameter."""
         return None
+
+    wire_formats: tuple[str, ...] = ("named_tensors",)
+    """What :meth:`update_weights` accepts; validated against ``CheckpointEngine.wire_format``."""
+
+    async def prefetch_weights(self, descriptor: dict, wire_format: str) -> bool:
+        """Stage a version where it will be installed, without pausing generation.
+
+        Only for a wire format whose receiver reads for itself (``pull_descriptor``); False means
+        nothing was staged and :meth:`update_weights` reads it during the pause.
+        """
+        return False
 
     def generate_sequences(self, prompts: DataProto) -> DataProto:
         """Batch generate sequences in sync mode.
