@@ -74,6 +74,8 @@ class _Row:
     # per HF slot: (meta, count) for box slots; None when this row falls back
     metas: Optional[list] = None
     fallback: bool = False
+    # this rank's piece cuts quantization blocks (rollout quantization only)
+    cuts_blocks: bool = False
 
 
 class MegatronHFShardSource(HFShardSource):
@@ -82,11 +84,15 @@ class MegatronHFShardSource(HFShardSource):
     Args:
         engine: the Megatron engine (``_mcore_export_index``).
         force_fallback: HF names to export through the gather fallback (tests).
+        quantizer: the engine's rollout weight quantizer, applied to this rank's own pieces.
     """
 
-    def __init__(self, engine, force_fallback: Optional[set[str]] = None):
+    def __init__(self, engine, force_fallback: Optional[set[str]] = None, quantizer=None):
+        from ..hf_shard_quant import LocalShardQuantizer
+
         self.engine = engine
         self.force_fallback = set(force_fallback or ())
+        self.quant = LocalShardQuantizer(quantizer) if quantizer is not None else None
         self._rows: Optional[list[_Row]] = None
         from megatron.core import parallel_state as mpu
 
@@ -134,6 +140,8 @@ class MegatronHFShardSource(HFShardSource):
                     off += c
                     if c and (box is None or name in self.force_fallback):
                         good = False
+                    elif c and self.quant is not None and not self.quant.aligned(name, tuple(shape), *box):
+                        good, row.cuts_blocks = False, True
                     meta = None if not c else HFShardMeta(name, tuple(shape), lval.dtype, *box) if box else None
                     row.metas.append((meta, c))
                 # warm the cached source runs used by iter_shards
@@ -146,10 +154,11 @@ class MegatronHFShardSource(HFShardSource):
         flags = torch.tensor(ok, dtype=torch.int32, device=torch.cuda.current_device())
         if dist.is_initialized() and dist.get_world_size() > 1:
             dist.all_reduce(flags, op=dist.ReduceOp.MIN)
-        for row, flag in zip(rows, flags.tolist(), strict=True):
+        for row, flag, good in zip(rows, flags.tolist(), ok, strict=True):
             row.fallback = not flag
-            if row.fallback:
-                logger.warning("%s: HF output is not a dense box, exported via gather", row.rec.megatron_name)
+            if not good:  # logged by the ranks that cause the fallback
+                why = "its box cuts quantization blocks" if row.cuts_blocks else "HF output is not a dense box"
+                logger.warning("%s: %s, exported via gather", row.rec.megatron_name, why)
         self._rows = rows
         ships = any(
             self._local(row.rec) is not None and (row.fallback or any(c for _m, c in row.metas)) for row in rows
@@ -168,10 +177,20 @@ class MegatronHFShardSource(HFShardSource):
 
     def iter_shards(self) -> Iterator[tuple[str, torch.Tensor, HFShardMeta]]:
         """Yield ``(hf_name, local_view, meta)`` for every HF tensor piece this rank ships, in an
-        order identical on every rank of a pipeline stage. Gather fallbacks are collective."""
+        order identical on every rank of a pipeline stage. Gather fallbacks are collective.
+
+        With a rollout quantizer the pieces are quantized here, so what the engine publishes is
+        already the rollout's ``(weight, scale, ...)`` tensors at their boxes."""
         self._ensure_params_on_gpu()
         if self._rows is None:
             self.plan()
+        if self.quant is None:
+            yield from self._iter_bf16()
+        else:
+            # Collective in the gathers, so every rank has to walk the rows before quantizing.
+            yield from self.quant(list(self._iter_bf16()))
+
+    def _iter_bf16(self) -> Iterator[tuple[str, torch.Tensor, HFShardMeta]]:
         for row in self._rows:
             rec, lval = row.rec, self._local(row.rec)
             if row.fallback:

@@ -670,7 +670,8 @@ class VeOmniEngine(FSDPEngine):
     def get_hf_shard_source(self):
         """The cached :class:`~verl.workers.engine.hf_shard.ShardSpecHFShardSource` of
         this engine, consuming :meth:`get_per_tensor_param_shard` (preserving manual EP offsets,
-        ``to_hf_chunk``, ``skip_frozen_ple``, and manual offload)."""
+        ``to_hf_chunk``, ``skip_frozen_ple``, and manual offload), quantized for the rollout if
+        :meth:`set_rollout_weight_quantizer` was called first."""
         source = getattr(self, "_hf_shard_source", None)
         if source is None:
             if fsdp_version(self.module) == 1:
@@ -687,7 +688,7 @@ class VeOmniEngine(FSDPEngine):
                 )
             from ..hf_shard import ShardSpecHFShardSource
 
-            source = ShardSpecHFShardSource(self)
+            source = ShardSpecHFShardSource(self, quantizer=getattr(self, "_rollout_weight_quantizer", None))
             source.plan()
             self._hf_shard_source = source
         return source

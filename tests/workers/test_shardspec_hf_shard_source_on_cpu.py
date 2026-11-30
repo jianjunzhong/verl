@@ -282,3 +282,35 @@ def test_engine_guards_fsdp1_lora_and_veomni_converter():
     ):
         with pytest.raises(NotImplementedError, match="checkpoint tensor converter"):
             VeOmniEngine.get_hf_shard_source(stub_veomni)
+
+
+def test_virtual_rank0_quant_alignment():
+    from verl.workers.engine.hf_shard import _quant_aligned_globally, _virtual_rank0_shape
+
+    class _FakeBlockQuant:
+        def __init__(self, block: int):
+            self.block = block
+
+        def aligned(self, name, global_shape, offset, local_shape):
+            for total, start, length in zip(global_shape, offset, local_shape, strict=True):
+                if length != total and (start % self.block or (length % self.block and start + length != total)):
+                    return False
+            return True
+
+    m4 = _FakeMesh((4,))
+    # 512 / 4 = 128 -> aligned to 128
+    s_aligned = ShardSpec(full_shape=(512, 256), mesh=m4, placements=(Shard(0),))
+    assert _virtual_rank0_shape(s_aligned) == (128, 256)
+    assert _quant_aligned_globally(_FakeBlockQuant(128), "w", s_aligned, None, None)
+
+    # 385 over 4 -> ceil(385/4) = 97 -> NOT aligned to 128
+    s_unaligned = ShardSpec(full_shape=(385, 256), mesh=m4, placements=(Shard(0),))
+    assert _virtual_rank0_shape(s_unaligned) == (97, 256)
+    assert not _quant_aligned_globally(_FakeBlockQuant(128), "w", s_unaligned, None, None)
+
+    # Uneven shapes: ceil(500/4)=125 (misaligned), ceil(510/4)=128 (aligned, last rank ends at 510)
+    s_uneven_misaligned = ShardSpec(full_shape=(500, 256), mesh=m4, placements=(Shard(0),))
+    assert not _quant_aligned_globally(_FakeBlockQuant(128), "w", s_uneven_misaligned, None, None)
+    s_uneven_block = ShardSpec(full_shape=(510, 256), mesh=m4, placements=(Shard(0),))
+    assert _virtual_rank0_shape(s_uneven_block) == (128, 256)
+    assert _quant_aligned_globally(_FakeBlockQuant(128), "w", s_uneven_block, None, None)

@@ -912,7 +912,8 @@ class FSDPEngine(BaseEngine):
 
     def get_hf_shard_source(self):
         """The cached :class:`~verl.workers.engine.hf_shard.ShardSpecHFShardSource` of
-        this engine: local HF shards with their boxes, for point-to-point checkpoint engines."""
+        this engine: local HF shards with their boxes, quantized for the rollout if
+        :meth:`set_rollout_weight_quantizer` was called first."""
         source = getattr(self, "_hf_shard_source", None)
         if source is None:
             if fsdp_version(self.module) != 2:
@@ -921,7 +922,7 @@ class FSDPEngine(BaseEngine):
                 raise NotImplementedError("HF shard export does not support LoRA yet")
             from ..hf_shard import ShardSpecHFShardSource
 
-            source = ShardSpecHFShardSource(self)
+            source = ShardSpecHFShardSource(self, quantizer=getattr(self, "_rollout_weight_quantizer", None))
             source.plan()
             self._hf_shard_source = source
         return source

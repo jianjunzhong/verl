@@ -1152,7 +1152,8 @@ class MegatronEngine(BaseEngine):
 
     def get_hf_shard_source(self):
         """The cached :class:`~.hf_shard_source.MegatronHFShardSource` of this engine: local HF
-        shards with their boxes. Planned on creation, so ``sender_index`` is set before the first
+        shards with their boxes, quantized for the rollout if :meth:`set_rollout_weight_quantizer`
+        was called first. Planned on creation, so ``sender_index`` is set before the first
         ``iter_shards``. Collective over WORLD then."""
         source = getattr(self, "_hf_shard_source", None)
         if source is None or self.is_param_offload_enabled:
@@ -1162,7 +1163,7 @@ class MegatronEngine(BaseEngine):
             from .hf_shard_source import MegatronHFShardSource
 
             self._mcore_export_index()
-            source = MegatronHFShardSource(self)
+            source = MegatronHFShardSource(self, quantizer=self._rollout_weight_quantizer)
             # callers decide whether this rank sends from sender_index, which only plan() sets
             source.plan()
             self._hf_shard_source = source

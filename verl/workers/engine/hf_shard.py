@@ -431,6 +431,64 @@ def _emit_full(
     yield from _emit_local(name, full.reshape(full_shape), spec, zero_off, full_shape)
 
 
+def _virtual_rank0_shape(spec: ShardSpec) -> tuple[int, ...]:
+    """Local shape of virtual rank 0 for a DTensor ``ShardSpec`` (identical on every rank).
+
+    For uneven ``Shard(d)`` (``torch.chunk`` semantics), every non-empty rank has length
+    ``r0 = ceil(full[d] / S_d)`` and offset ``k * r0`` (except possibly the last non-empty rank
+    ending at ``full[d]``). Hence every non-empty rank is block-aligned iff virtual rank 0's box
+    ``(offset=(0,...), local_shape=r0)`` is block-aligned -- zero collective communication.
+    """
+    full = tuple(int(x) for x in spec.full_shape)
+    if spec.mesh is None or spec.placements is None:
+        return full
+    cuts: dict[int, int] = {}
+    for mesh_dim, pl in enumerate(spec.placements):
+        tdim = _shard_dim(pl)
+        if tdim is not None:
+            cuts[tdim] = cuts.get(tdim, 1) * int(spec.mesh.size(mesh_dim))
+    return tuple(full[d] if cuts.get(d, 1) == 1 else (full[d] + cuts[d] - 1) // cuts[d] for d in range(len(full)))
+
+
+def _quant_aligned_globally(
+    quant,
+    name: str,
+    spec: ShardSpec,
+    place: Optional[int | BlockPlacement],
+    pg: Optional[dist.ProcessGroup],
+) -> bool:
+    """Rank-identical check whether local shards of ``name`` align with quantization block boundaries."""
+    if quant is None:
+        return True
+    # Profile 3 (to_hf_chunk) with dim-0-only sharding always keeps every expert whole on trailing dims.
+    if spec.to_hf_chunk is not None:
+        return True
+    full_shape = tuple(int(x) for x in spec.full_shape)
+    if spec.place is None and spec.mesh is not None and spec.placements is not None:
+        r0 = _virtual_rank0_shape(spec)
+        if spec.hf_slots is not None:
+            slot_name, slot_shape = spec.hf_slots[0]
+            slot_full = tuple(int(x) for x in slot_shape)
+            return quant.aligned(slot_name, slot_full, (0,) * len(slot_full), r0[1:])
+        return quant.aligned(name, full_shape, (0,) * len(full_shape), r0)
+    if place is None or isinstance(place, int):
+        return True
+    lshape, goff = _box_of(place, full_shape)
+    if not spec.contributes or 0 in lshape:
+        local_ok = True
+    elif spec.hf_slots is not None:
+        slot_name, slot_shape = spec.hf_slots[0]
+        slot_full = tuple(int(x) for x in slot_shape)
+        local_ok = quant.aligned(slot_name, slot_full, goff[1:], lshape[1:])
+    else:
+        local_ok = quant.aligned(name, full_shape, goff, lshape)
+    if pg is not None and dist.is_available() and dist.is_initialized() and dist.get_world_size(pg) > 1:
+        flags: list = [None] * dist.get_world_size(pg)
+        dist.all_gather_object(flags, local_ok, group=pg)
+        return all(flags)
+    return local_ok
+
+
 class ShardSpecHFShardSource(HFShardSource):
     """Backend-neutral HF shard source over ``engine.get_per_tensor_param_shard()``.
 
@@ -438,8 +496,11 @@ class ShardSpecHFShardSource(HFShardSource):
     and Automodel without touching backend-private module internals.
     """
 
-    def __init__(self, engine, stage: int = 0):
+    def __init__(self, engine, quantizer=None, stage: int = 0):
+        from .hf_shard_quant import LocalShardQuantizer
+
         self.engine = engine
+        self.quant = LocalShardQuantizer(quantizer) if quantizer is not None else None
         self.stage = stage
         self.sender_index: Optional[int] = None
         self._planned = False
@@ -465,12 +526,23 @@ class ShardSpecHFShardSource(HFShardSource):
 
     def iter_shards(self) -> Iterator[tuple[str, torch.Tensor, HFShardMeta]]:
         """Yield ``(hf_name, local_view, HFShardMeta)`` in shard-export order (identical on every
-        rank). Gather fallbacks are collective over each parameter's mesh / gather group."""
+        rank). Gather fallbacks are collective over each parameter's mesh / gather group.
+
+        With a rollout quantizer the pieces are quantized here, so what the engine publishes is
+        already the rollout's ``(weight, scale, ...)`` tensors at their boxes."""
         if not self._planned:
             self.plan()
+        if self.quant is None:
+            yield from self._iter_bf16()
+        else:
+            # Collective in the gathers, so every rank walks all parameters before quantizing.
+            yield from self.quant(list(self._iter_bf16()))
+
+    def _iter_bf16(self) -> Iterator[tuple[str, torch.Tensor, HFShardMeta]]:
         for name, local_flat, spec in self._iter_raw(meta_only=False):
             place, contributes, pg = _resolve_placement(spec)
-            if _is_dense_box(spec, place):
+            can_local = _is_dense_box(spec, place) and _quant_aligned_globally(self.quant, name, spec, place, pg)
+            if can_local:
                 if not contributes:
                     continue
                 lshape, goff = _box_of(place, spec.full_shape)

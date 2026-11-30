@@ -24,8 +24,13 @@ fallback yields the full tensor.
     TP_SIZE=2 PP_SIZE=2 torchrun --nproc_per_node=4 tests/special_distributed/test_megatron_hf_shard_source.py
     TP_SIZE=4 HF_CKPT=/path/Qwen3-8B torchrun --nproc_per_node=4 \
         tests/special_distributed/test_megatron_hf_shard_source.py
+    TP_SIZE=2 QUANT=MXFP8 torchrun --nproc_per_node=2 \
+        tests/special_distributed/test_megatron_hf_shard_source.py
 
-``HF_CKPT`` unset builds a tiny Qwen3 (uneven-free shapes, untied embeddings).
+``HF_CKPT`` unset builds a tiny Qwen3 (uneven-free shapes, untied embeddings). ``QUANT`` adds a
+second pass with a rollout quantizer: every rank quantizes its own pieces, and each output is
+compared against the same box of quantizing the full tensor -- which is what a tensor whose box
+cuts a quantization block falls back to, by gathering.
 """
 
 import os
@@ -39,6 +44,7 @@ import torch.distributed as dist
 TP = int(os.environ.get("TP_SIZE", "2"))
 PP = int(os.environ.get("PP_SIZE", "1"))
 HF_CKPT = os.environ.get("HF_CKPT")
+QUANT = os.environ.get("QUANT")
 
 
 def _tiny_qwen3(rank: int) -> str:
@@ -66,6 +72,68 @@ def _tiny_qwen3(rank: int) -> str:
     return path
 
 
+def _quantizer(scheme: str, ckpt: str, hf_config, ignore=()):
+    from types import SimpleNamespace
+
+    from verl.utils.qat import dispatch_rollout_weight_quantizer
+    from verl.workers.config.rollout import RolloutQuantizationConfig
+
+    quantization = RolloutQuantizationConfig(linear=scheme, moe=scheme, ignore=list(ignore))
+    return dispatch_rollout_weight_quantizer(
+        model_config=SimpleNamespace(hf_config=hf_config, local_path=ckpt),
+        rollout_config=SimpleNamespace(name="vllm", quantization=quantization),
+    )
+
+
+def _unquantizable(quantizer, ref) -> list[str]:
+    """Modules the scheme cannot express at all, e.g. the tiny model's 64-row kv projections
+    under a 128x128 block. The whole-tensor path raises on them too, so a real run would have
+    to ignore them; every rank must ignore the same set."""
+    bad = set()
+    for name, tensor in ref.items():
+        try:
+            list(quantizer([(name, tensor)]))
+        except (ValueError, NotImplementedError):
+            bad.add(name.removesuffix(".weight"))
+    gathered: list = [None] * dist.get_world_size()
+    dist.all_gather_object(gathered, sorted(bad))
+    return sorted({module for part in gathered for module in part})
+
+
+_INTEGER_OF_WIDTH = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+
+
+def _as_bytes(tensor):
+    """The same bits under an integer dtype of the same width, so equality is bitwise and the
+    shape is untouched (scales are fp32, weights fp8 or bf16)."""
+    return tensor.contiguous().view(_INTEGER_OF_WIDTH[tensor.element_size()])
+
+
+def _check_quantized(engine, quantizer, ref) -> tuple[list[str], int, list[str]]:
+    """Every rank quantizes its own pieces; each output must be the same box of quantizing the
+    full tensor, and a piece whose box cuts a block must have been gathered instead."""
+    from verl.workers.engine.megatron.hf_shard_source import MegatronHFShardSource
+
+    source = MegatronHFShardSource(engine, quantizer=quantizer)
+    source.plan()
+    want = {name: _as_bytes(tensor) for name, tensor in quantizer(list(ref.items()))}
+    failures, outputs = [], 0
+    # the gathers are collective, so every rank walks the whole iterator
+    for name, view, meta in source.iter_shards():
+        outputs += 1
+        full = want.get(name)
+        if full is None:
+            failures.append(f"{name}: quantizing the full tensors did not produce it")
+            continue
+        if tuple(full.shape) != tuple(meta.global_shape):
+            failures.append(f"{name}: box {meta.global_shape} is not the output shape {tuple(full.shape)}")
+            continue
+        box = full[tuple(slice(o, o + n) for o, n in zip(meta.offset, meta.local_shape, strict=True))]
+        if not torch.equal(box, _as_bytes(view)):
+            failures.append(f"{name}: bitwise mismatch against the full tensor's quantization")
+    return failures, outputs, source.fallback_names()
+
+
 class _Engine:
     """What MegatronHFShardSource reads from a MegatronEngine: its export index."""
 
@@ -86,7 +154,7 @@ def _check_engine_source(bridge, model) -> list[str]:
     from verl.workers.engine.megatron.transformer_impl import MegatronEngine
 
     engine = _Engine(bridge, model)
-    engine.module, engine.is_param_offload_enabled = model, False
+    engine.module, engine.is_param_offload_enabled, engine._rollout_weight_quantizer = model, False, None
     source = MegatronEngine.get_hf_shard_source(engine)
     sender_index = source.sender_index
     # the gathers are collective, so every rank walks the whole iterator
@@ -197,6 +265,14 @@ def main():
 
     failures += _check_engine_source(bridge, model)
 
+    quantized = None
+    if QUANT:
+        hf_config = bridge.hf_pretrained.config
+        ignored = _unquantizable(_quantizer(QUANT, ckpt, hf_config), ref)
+        quant_failures, outputs, gathered = _check_quantized(engine, _quantizer(QUANT, ckpt, hf_config, ignored), ref)
+        failures += quant_failures
+        quantized = (outputs, gathered, ignored)
+
     all_fail: list = [None] * world
     dist.all_gather_object(all_fail, failures)
     if rank == 0:
@@ -207,6 +283,12 @@ def main():
             f"HF SHARD SOURCE [tp={TP} pp={PP} ckpt={os.path.basename(ckpt)}]: rank0 {len(shards)} shards {counts}, "
             f"plan {t_plan:.2f}s, steady {t_steady * 1e3:.1f} ms, fallback rows {source.fallback_names()}"
         )
+        if quantized is not None:
+            outputs, gathered, ignored = quantized
+            print(
+                f"  {QUANT}: rank0 {outputs} outputs, {len(gathered)} rows gathered whole {gathered}, "
+                f"{len(ignored)} modules left in bf16 {ignored[:4]}"
+            )
         print("HF SHARD SOURCE PASSED" if not flat else "HF SHARD SOURCE FAILED")
     dist.barrier()
     dist.destroy_process_group()

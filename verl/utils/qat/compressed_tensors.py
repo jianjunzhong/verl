@@ -788,7 +788,7 @@ def dispatch_rollout_weight_quantizer(
             "deltas bypass the trainer-side rollout weight quantizer"
         )
 
-    if ce_backend in {"sharded_p2p", "sharded_pull"}:
+    if ce_backend == "sharded_p2p":
         raise NotImplementedError(
             f"checkpoint_engine.backend={ce_backend!r} does not support quantized rollouts: its shard "
             "export bypasses the trainer-side rollout weight quantizer"
