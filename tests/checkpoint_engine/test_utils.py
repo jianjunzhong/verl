@@ -206,6 +206,52 @@ class MockServerAdapter(BaseRollout):
         print(f"Check passed ({wire_format}), {checked} weights are equal!")
 
 
+class PullMockServerAdapter(MockServerAdapter):
+    """Minimal reference rollout adapter consuming ``sharded_pull`` via the shared ``PullReceiver``."""
+
+    wire_formats = ("named_tensors", "pull_descriptor")
+
+    def __init__(
+        self,
+        config: RolloutConfig,
+        model_config: HFModelConfig,
+        check_allclose: bool = True,
+        bit_exact: bool = False,
+        rollout_layout: dict | None = None,
+    ):
+        super().__init__(config, model_config, check_allclose, bit_exact, rollout_layout)
+        self._pull_receiver = None
+
+    def _get_pull_receiver(self, descriptor: dict):
+        if self._pull_receiver is None:
+            from verl.checkpoint_engine.sharded_pull.receiver import PullReceiver
+
+            def load_weights(batch):
+                if self.check_allclose:
+                    for name, weight in batch:
+                        self.received_weights[name] = weight.clone()
+
+            self._pull_receiver = PullReceiver(descriptor, device="cpu", load_weights=load_weights)
+        return self._pull_receiver
+
+    async def prefetch_weights(self, descriptor: dict, wire_format: str) -> bool:
+        if wire_format != "pull_descriptor":
+            return False
+        return self._get_pull_receiver(descriptor).prefetch(descriptor["version"])
+
+    async def update_weights(
+        self,
+        weights: Generator[tuple[str, torch.Tensor], None, None],
+        wire_format: str = "named_tensors",
+        **kwargs,
+    ):
+        if wire_format != "pull_descriptor":
+            await super().update_weights(weights, **kwargs)
+            return
+        async for _, descriptor in weights:
+            self._get_pull_receiver(descriptor).update(descriptor["version"])
+
+
 class MockReplica(RolloutReplica):
     async def init_hybrid(self, worker_group: RayWorkerGroup):
         """Init hybrid rollout server, rollout engine and training engine(fsdp/megatron) fused in same process.
@@ -235,6 +281,7 @@ class CheckpointEngineWorkerTest(CheckpointEngineWorker):
         bit_exact: bool = False,
         rollout_layouts: list[dict | None] | None = None,
         rank_local: bool = False,
+        server_adapter_cls: type[MockServerAdapter] = MockServerAdapter,
         *args,
         **kwargs,
     ) -> None:
@@ -244,7 +291,7 @@ class CheckpointEngineWorkerTest(CheckpointEngineWorker):
             # replicas take consecutive workers, so the rank within a TP replica is RANK % tp
             tp = rollout_config.tensor_model_parallel_size
             layout = {**(layout or {}), **qwen3_tp_layout(model_config.hf_config, tp, rank % tp)}
-        server_adapter = MockServerAdapter(rollout_config, model_config, check_allclose, bit_exact, layout)
+        server_adapter = server_adapter_cls(rollout_config, model_config, check_allclose, bit_exact, layout)
         super().__init__(rollout_config, model_config, server_adapter, *args, **kwargs)
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
@@ -301,6 +348,7 @@ async def create_rollout_worker_group(
     bit_exact: bool = False,
     rollout_layouts: list[dict | None] | None = None,
     rank_local: bool = False,
+    server_adapter_cls: type[MockServerAdapter] = MockServerAdapter,
 ) -> tuple[RayWorkerGroup, list[MockReplica]]:
     # create rollout worker group
     ray_cls_with_init = RayClassWithInitArgs(
@@ -311,6 +359,7 @@ async def create_rollout_worker_group(
         bit_exact=bit_exact,
         rollout_layouts=rollout_layouts,
         rank_local=rank_local,
+        server_adapter_cls=server_adapter_cls,
     )
     wg = RayWorkerGroup(resource_pool=resource_pool, ray_cls_with_init=ray_cls_with_init, device_name=get_device_name())
 

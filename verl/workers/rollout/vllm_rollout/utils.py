@@ -548,6 +548,45 @@ class vLLMColocateWorkerExtension:
             loaded_buffers = self._apply_buffer_updates_all_models(buffer_updates, named_buffers)
             logger.info(f"vLLM load weights, loaded_params: {len(param_updates)}, loaded_buffers: {loaded_buffers}")
 
+    def _get_pull_receiver(self, update_info: dict):
+        receiver = getattr(self, "_pull_receiver", None)
+        if receiver is None:
+            from verl.checkpoint_engine.sharded_pull.receiver import PullReceiver
+            from verl.workers.rollout.vllm_rollout.box_source import select_box_source
+
+            if self.device is None:
+                self.device = torch.device(f"{get_device_name()}:{self.local_rank}")
+            receiver = self._pull_receiver = PullReceiver(
+                update_info,
+                self.device,
+                load_weights=lambda weights: self._update_weights(weights, peft_config=None, base_sync_done=False),
+                make_box_source=lambda shapes, prefer, dtypes=None: select_box_source(
+                    self.model_runner.model,
+                    shapes,
+                    self.model_runner.vllm_config,
+                    prefer=prefer,
+                    dtypes=dtypes,
+                    device=self.device,
+                ),
+            )
+        return receiver
+
+    def prefetch_weights_from_pull(self, update_info: dict) -> bool:
+        """Start reading a published version into this worker's host mirror; returns at once."""
+        return self._get_pull_receiver(update_info).prefetch(update_info["version"])
+
+    def poll_prefetch_from_pull(self) -> Optional[bool]:
+        """None while the prefetch started by :meth:`prefetch_weights_from_pull` is in flight."""
+        receiver = getattr(self, "_pull_receiver", None)
+        return False if receiver is None else receiver.prefetch_done()
+
+    def update_weights_from_pull(self, update_info: dict) -> dict:
+        """Read this worker's boxes of a published version and write them into its parameters."""
+        self._restore_rocm_moe_expert_maps()
+        return self._get_pull_receiver(update_info).update(
+            update_info["version"], reload=lambda _box_source: self._weight_reload_context()
+        )
+
     def _get_zmq_handle(self) -> str:
         """Get ZMQ handle for communication.
 

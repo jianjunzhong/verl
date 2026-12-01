@@ -27,12 +27,16 @@ from __future__ import annotations
 import glob
 import logging
 import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import torch
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
+
+Box = tuple[tuple[int, ...], tuple[int, ...]]
+"""``(offset, shape)`` of a dense box in a tensor, in row-major order."""
 
 
 @dataclass(frozen=True)
@@ -48,7 +52,10 @@ class Scatter:
 @dataclass
 class RankLocalPlan:
     slices: dict[str, dict] = field(default_factory=dict)
+    boxes: dict[str, Box] = field(default_factory=dict)
     scatters: dict[str, Scatter] = field(default_factory=dict)
+    skip: set[str] = field(default_factory=set)
+    errors: dict[str, str] = field(default_factory=dict)
 
 
 class _Unsupported(RuntimeError):
@@ -108,39 +115,50 @@ def read_manifest(model_path: str) -> dict[str, list[int]]:
     return manifest
 
 
-def bake(model: torch.nn.Module, model_path: str) -> RankLocalPlan:
+def bake(model: torch.nn.Module, manifest_or_path: str | Mapping[str, Sequence[int]]) -> RankLocalPlan:
     """Dry-run ``model.load_weights`` once per checkpoint name; see the module docstring.
 
+    ``manifest_or_path`` may be either a local checkpoint directory path (read via :func:`read_manifest`)
+    or a ``{hf_name: full_shape}`` mapping (from a snapshot registry manifest).
+
     Runs on the real parameters: a loader may still write before it reaches the weight (e.g. zeroing
-    the vocab padding rows), which is harmless because the trainer sends every weight right after.
+    the vocab padding rows), which is harmless because the weights are installed right after.
     """
+    manifest = read_manifest(manifest_or_path) if isinstance(manifest_or_path, str) else manifest_or_path
     device = next(model.parameters()).device
     owners = {p.untyped_storage().data_ptr(): (n, p) for n, p in model.named_parameters()}
-    plan, errors = RankLocalPlan(), {}
-    for name, shape in read_manifest(model_path).items():
+    plan = RankLocalPlan()
+    for name, shape in manifest.items():
+        shape_list = list(shape)
         copies = []
         try:
             with torch.no_grad():
-                model.load_weights([(name, _BoxFake([(0, n) for n in shape], device, copies.append))])
+                model.load_weights([(name, _BoxFake([(0, n) for n in shape_list], device, copies.append))])
         except Exception as e:  # any loader we cannot follow keeps the full tensor
-            errors[name] = f"{type(e).__name__}: {e}"
+            plan.errors[name] = f"{type(e).__name__}: {e}"
             continue
-        if len(copies) != 1:  # 0: skipped by the model (e.g. tied lm_head); >1: several destinations
+        if not copies:  # 0: skipped by the model (e.g. non-resident EP expert, tied lm_head)
+            plan.skip.add(name)
+            continue
+        if len(copies) != 1:  # >1: several destinations
             continue
         box, dest = copies[0]
         lens = tuple(n for _, n in box)
         owner = owners.get(dest.untyped_storage().data_ptr())
-        # the trainer's box planner cuts at most 2-D tensors (e.g. not stacked 3-D experts)
-        if owner is None or tuple(dest.shape) != lens or list(lens) == shape or len(shape) > 2:
+        # the box planner cuts at most 2-D tensors (e.g. not stacked 3-D experts)
+        if owner is None or tuple(dest.shape) != lens or list(lens) == shape_list or len(shape_list) > 2:
             continue
         pname, p = owner
-        plan.slices[name] = {"full_shape": shape, "box": [list(b) for b in box]}
+        plan.slices[name] = {"full_shape": shape_list, "box": [list(b) for b in box]}
+        plan.boxes[name] = (tuple(s for s, _ in box), lens)
         plan.scatters[name] = Scatter(pname, dest.storage_offset() - p.storage_offset(), lens, tuple(dest.stride()))
     logger.info(
-        "rank-local bake: %d names sliced, %d unsupported%s",
-        len(plan.slices),
-        len(errors),
-        f" (e.g. {next(iter(errors.items()))})" if errors else "",
+        "rank-local bake: %d of %d names sliced, %d skipped, %d unsupported%s",
+        len(plan.boxes),
+        len(manifest),
+        len(plan.skip),
+        len(plan.errors),
+        f" (e.g. {next(iter(plan.errors.items()))})" if plan.errors else "",
     )
     return plan
 
@@ -160,3 +178,13 @@ def apply(model: torch.nn.Module, plan: RankLocalPlan, weights):
         p = params[sc.param]
         p.data.as_strided(sc.shape, sc.stride, p.storage_offset() + sc.offset).copy_(t)
     return rest
+
+
+def targets(model: torch.nn.Module, plan: RankLocalPlan) -> dict[str, torch.Tensor]:
+    """``{hf_name: parameter view}`` for every name with a box, each of the box's shape."""
+    params = dict(model.named_parameters())
+    out = {}
+    for name, sc in plan.scatters.items():
+        p = params[sc.param]
+        out[name] = p.data.as_strided(sc.shape, sc.stride, p.storage_offset() + sc.offset)
+    return out
